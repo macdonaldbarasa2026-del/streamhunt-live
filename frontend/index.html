@@ -1,0 +1,1199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0a0e1a">
+<meta name="description" content="StreamHunt — Live TV, Sports & Music in one clean app.">
+<title>StreamHunt | Live TV, Sports &amp; Music</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236d5cff'/%3E%3Cstop offset='1' stop-color='%2300c2ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M26 18l20 14-20 14z' fill='white'/%3E%3C/svg%3E">
+<script src="/vendor/hls.min.js"></script>
+<script>window.Hls || document.write('<script src="https://cdn.jsdelivr.net/npm/hls.js@1.4.10/dist/hls.min.js"><\/script>');</script>
+<style>
+:root {
+  --bg: #0a0e1a;
+  --surface: #111729;
+  --surface-2: #182038;
+  --border: #232c4a;
+  --text: #eef1fa;
+  --text-dim: #8a93b5;
+  --accent: #6d5cff;
+  --accent-2: #00c2ff;
+  --live: #ff4d6d;
+  --ok: #2fd48a;
+  --radius: 14px;
+  --appbar-h: 60px;
+  --tabbar-h: 62px;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  min-height: 100vh;
+  overscroll-behavior-y: none;
+}
+img { display: block; }
+button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; }
+::selection { background: rgba(109,92,255,.4); }
+
+/* ---------- APP BAR ---------- */
+.appbar {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 60;
+  height: var(--appbar-h);
+  display: flex; align-items: center; gap: 10px;
+  padding: 0 16px;
+  padding-top: env(safe-area-inset-top);
+  background: rgba(10,14,26,.85);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--border);
+}
+.brand { display: flex; align-items: center; gap: 9px; font-weight: 800; font-size: 17px; letter-spacing: .2px; }
+.brand svg { width: 30px; height: 30px; flex: none; }
+.brand .beta { font-size: 9px; font-weight: 700; color: var(--accent-2); border: 1px solid var(--accent-2); border-radius: 4px; padding: 1px 4px; margin-left: 2px; }
+.appbar .spacer { flex: 1; }
+.icon-btn {
+  width: 38px; height: 38px; border-radius: 12px;
+  display: grid; place-items: center;
+  color: var(--text-dim); background: var(--surface);
+  border: 1px solid var(--border);
+  transition: .15s;
+}
+.icon-btn:active { transform: scale(.92); }
+.icon-btn svg { width: 19px; height: 19px; }
+
+/* ---------- SEARCH BAR ---------- */
+.searchbar {
+  display: none; align-items: center; gap: 8px;
+  margin: 8px 16px 0; padding: 0 12px;
+  height: 44px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border);
+}
+.searchbar.show { display: flex; }
+.searchbar svg { width: 18px; height: 18px; color: var(--text-dim); flex: none; }
+.searchbar input {
+  flex: 1; background: none; border: none; outline: none;
+  color: var(--text); font-size: 15px;
+}
+.searchbar input::placeholder { color: var(--text-dim); }
+
+/* ---------- VIEWS ---------- */
+main.view { display: none; padding: calc(var(--appbar-h) + 10px) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 16px); }
+main.view.active { display: block; }
+.view-head { padding: 8px 16px 12px; }
+.view-head h1 { font-size: 22px; font-weight: 800; }
+.view-head p { color: var(--text-dim); font-size: 13px; margin-top: 3px; }
+
+/* ---------- HERO (Home) ---------- */
+.hero {
+  margin: 8px 16px 18px; padding: 22px 18px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, rgba(109,92,255,.22), rgba(0,194,255,.10)), var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden; position: relative;
+}
+.hero::after {
+  content: ''; position: absolute; right: -40px; top: -40px;
+  width: 160px; height: 160px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(0,194,255,.25), transparent 70%);
+  pointer-events: none;
+}
+.hero h2 { font-size: 21px; font-weight: 800; line-height: 1.25; }
+.hero p { color: var(--text-dim); font-size: 13.5px; margin-top: 6px; max-width: 34ch; }
+.hero .stats { display: flex; gap: 18px; margin-top: 16px; }
+.hero .stat b { font-size: 18px; font-weight: 800; color: var(--accent-2); display: block; }
+.hero .stat span { font-size: 11px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .6px; }
+
+/* ---------- RAILS ---------- */
+.rail { margin-bottom: 22px; }
+.rail-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 16px 10px; }
+.rail-head h3 { font-size: 16px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+.rail-head .count { font-size: 12px; color: var(--text-dim); font-weight: 500; }
+.rail-body {
+  display: flex; gap: 12px; overflow-x: auto; padding: 2px 16px 6px;
+  scroll-snap-type: x mandatory; scrollbar-width: none;
+}
+.rail-body::-webkit-scrollbar { display: none; }
+.rail-body > * { scroll-snap-align: start; flex: none; }
+
+/* ---------- CARDS ---------- */
+.card {
+  width: 150px; border-radius: var(--radius); overflow: hidden;
+  background: var(--surface); border: 1px solid var(--border);
+  cursor: pointer; transition: transform .15s, border-color .15s;
+  text-align: left; display: block;
+}
+.card:active { transform: scale(.96); }
+.card:hover { border-color: var(--accent); }
+.card-media {
+  position: relative; width: 100%; aspect-ratio: 16/10;
+  background: var(--surface-2);
+  display: grid; place-items: center; overflow: hidden;
+}
+.card-media img { width: 100%; height: 100%; object-fit: contain; padding: 10px; }
+.card-media .fallback { font-size: 26px; font-weight: 800; color: var(--accent); opacity: .8; }
+.badge-live {
+  position: absolute; top: 8px; left: 8px;
+  font-size: 9px; font-weight: 800; letter-spacing: .8px;
+  background: var(--live); color: #fff; border-radius: 5px; padding: 3px 6px;
+  display: flex; align-items: center; gap: 4px;
+}
+.badge-live::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: #fff; animation: pulse 1.4s infinite; }
+.badge-decrypt {
+  position: absolute; top: 8px; right: 8px;
+  font-size: 9px; font-weight: 800;
+  background: rgba(47,212,138,.15); color: var(--ok);
+  border: 1px solid rgba(47,212,138,.4); border-radius: 5px; padding: 2px 6px;
+}
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+.card-body { padding: 10px 11px 12px; }
+.card-body .title {
+  font-size: 13px; font-weight: 700; line-height: 1.3;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  min-height: 34px;
+}
+.card-body .sub { font-size: 11px; color: var(--text-dim); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card.wide { width: 240px; }
+.card.wide .card-media { aspect-ratio: 16/9; }
+
+/* ---------- MATCH CARDS ---------- */
+.match-card {
+  width: 260px; min-width: 0; max-width: 100%; box-sizing: border-box; border-radius: var(--radius);
+  background: var(--surface); border: 1px solid var(--border);
+  padding: 12px; cursor: pointer; text-align: left;
+  transition: transform .15s, border-color .15s;
+}
+.match-card:active { transform: scale(.97); }
+.match-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.match-league { font-size: 11px; color: var(--text-dim); font-weight: 700; text-transform: uppercase; letter-spacing: .5px; }
+.match-state { font-size: 10px; font-weight: 800; padding: 3px 8px; border-radius: 6px; background: var(--surface-2); color: var(--text-dim); }
+.match-state.live { background: rgba(255,77,109,.15); color: var(--live); }
+.match-teams { display: flex; align-items: center; gap: 8px; margin: 2px 0 4px; }
+.match-team { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.match-team.away { flex-direction: row-reverse; }
+.match-vs {
+  font-size: 9.5px; font-weight: 800; letter-spacing: .5px; flex: none;
+  color: var(--text-dim); background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px;
+}
+.team-logo {
+  width: 26px; height: 26px; border-radius: 7px; flex: none;
+  background: var(--surface-2); display: grid; place-items: center; overflow: hidden;
+  font-size: 11px; font-weight: 800; color: var(--accent);
+}
+.team-logo img { width: 100%; height: 100%; object-fit: contain; }
+.match-team b { font-size: 12.5px; font-weight: 700; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.match-team.away b { text-align: right; }
+.match-team .score { font-size: 13px; font-weight: 800; color: var(--accent-2); flex: none; }
+.match-servers { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+.server-chip {
+  font-size: 9.5px; font-weight: 800; letter-spacing: .4px;
+  padding: 3px 7px; border-radius: 6px;
+  background: rgba(0,194,255,.1); color: var(--accent-2); border: 1px solid rgba(0,194,255,.3);
+}
+.server-chip.epic { background: rgba(109,92,255,.12); color: var(--accent); border-color: rgba(109,92,255,.4); }
+.server-chip.more { background: var(--surface-2); color: var(--text-dim); border-color: var(--border); }
+.league-section { grid-column: 1 / -1; }
+/* Match rows: one full-width row per match inside the sports grid so
+   team-vs-team never overlaps (fixed-width cards used to overflow cells). */
+#matchGrid { grid-template-columns: 1fr; }
+#matchGrid .match-card { width: 100%; max-width: 560px; }
+#matchGrid .league-section { grid-column: 1 / -1; }
+.league-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 2px 2px; border-top: 1px solid var(--border); }
+.league-head .league-name { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: .6px; color: var(--accent-2); display: flex; align-items: center; gap: 8px; }
+.league-head .count { font-size: 11.5px; color: var(--text-dim); font-weight: 500; }
+.match-note { font-size: 11px; color: var(--text-dim); margin-top: 8px; }
+
+/* ---------- CHIPS / FILTERS ---------- */
+.chips { display: flex; gap: 8px; overflow-x: auto; padding: 2px 16px 12px; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chip {
+  flex: none; padding: 8px 14px; border-radius: 10px;
+  background: var(--surface); border: 1px solid var(--border);
+  font-size: 13px; font-weight: 600; color: var(--text-dim);
+  transition: .15s;
+}
+.chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip:active { transform: scale(.95); }
+.select {
+  height: 40px; padding: 0 12px; border-radius: 10px;
+  background: var(--surface); border: 1px solid var(--border);
+  color: var(--text); font-size: 13px; outline: none; max-width: 46vw;
+}
+.toolbar { display: flex; gap: 10px; align-items: center; padding: 0 16px 12px; }
+.toolbar .select { flex: 1; }
+
+/* ---------- GRID ---------- */
+.grid {
+  display: grid; gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  padding: 4px 16px 20px;
+}
+.grid .card { width: 100%; }
+
+/* ---------- SECTION LABELS ---------- */
+.tag {
+  font-size: 10px; font-weight: 800; letter-spacing: .8px; text-transform: uppercase;
+  color: var(--accent-2); display: inline-block; margin-bottom: 4px;
+}
+.status-line { padding: 0 16px 10px; font-size: 12.5px; color: var(--text-dim); }
+.empty { padding: 40px 24px; text-align: center; }
+.empty h4 { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
+.empty p { font-size: 13px; color: var(--text-dim); max-width: 40ch; margin: 0 auto; }
+
+/* ---------- SKELETONS ---------- */
+.skeleton { pointer-events: none; }
+.sk-line { height: 10px; border-radius: 5px; background: linear-gradient(90deg, var(--surface-2) 25%, #223052 50%, var(--surface-2) 75%); background-size: 200% 100%; animation: shimmer 1.3s infinite; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+.card.skeleton .sk-line { margin: 10px 11px; }
+.card.skeleton .sk-line.title { height: 12px; }
+.card.skeleton .card-media { border-bottom: 1px solid var(--border); }
+
+/* ---------- PLAYER (bottom sheet / dialog) ---------- */
+.modal {
+  position: fixed; inset: 0; z-index: 100; display: none;
+  background: rgba(4,6,12,.72); backdrop-filter: blur(6px);
+}
+.modal.active { display: flex; align-items: flex-end; justify-content: center; }
+@media (min-width: 720px) { .modal.active { align-items: center; } }
+.sheet {
+  width: 100%; max-width: 920px; max-height: 94vh;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 20px 20px 0 0; overflow: hidden;
+  display: flex; flex-direction: column;
+  animation: slideUp .28s ease;
+}
+@media (min-width: 720px) { .sheet { border-radius: 20px; animation: zoomIn .2s ease; } }
+@keyframes slideUp { from { transform: translateY(60px); opacity: 0; } }
+@keyframes zoomIn { from { transform: scale(.94); opacity: 0; } }
+.player-wrap { position: relative; background: #000; aspect-ratio: 16/9; max-height: 52vh; }
+.player-wrap video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.spinner {
+  position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
+}
+.spinner::after {
+  content: ''; width: 42px; height: 42px; border-radius: 50%;
+  border: 3px solid rgba(255,255,255,.15); border-top-color: var(--accent-2);
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.sheet-info { padding: 14px 16px; display: flex; align-items: center; gap: 10px; }
+.sheet-info .meta { flex: 1; min-width: 0; }
+.sheet-info .meta b { display: block; font-size: 15px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sheet-info .meta span { font-size: 12px; color: var(--text-dim); display: block; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stream-row { display: flex; gap: 8px; overflow-x: auto; padding: 0 16px 14px; scrollbar-width: none; }
+.stream-row::-webkit-scrollbar { display: none; }
+.stream-pill {
+  flex: none; display: flex; align-items: center; gap: 6px;
+  padding: 8px 12px; border-radius: 10px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  font-size: 12.5px; font-weight: 600; color: var(--text-dim);
+}
+.stream-pill svg { width: 13px; height: 13px; }
+.stream-pill.active-stream { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* ---------- TAB BAR ---------- */
+.tabbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+  height: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
+  display: flex;
+  background: rgba(10,14,26,.9);
+  backdrop-filter: blur(14px);
+  border-top: 1px solid var(--border);
+}
+.tab {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  color: var(--text-dim); font-size: 10.5px; font-weight: 600;
+  position: relative; transition: color .15s;
+}
+.tab svg { width: 22px; height: 22px; }
+.tab.active { color: var(--accent-2); }
+.tab.active::before {
+  content: ''; position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  width: 36px; height: 3px; border-radius: 0 0 4px 4px; background: var(--accent-2);
+}
+.tab:active svg { transform: scale(.88); }
+
+/* ---------- TOASTS ---------- */
+#toastContainer { position: fixed; left: 0; right: 0; bottom: calc(var(--tabbar-h) + 14px); z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+.toast {
+  max-width: 88vw; padding: 10px 16px; border-radius: 12px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  font-size: 13px; font-weight: 600;
+  animation: slideUp .25s ease;
+  box-shadow: 0 8px 24px rgba(0,0,0,.4);
+}
+.toast.error { border-color: var(--live); color: var(--live); }
+.toast.hide { opacity: 0; transition: opacity .3s; }
+
+/* ---------- FAB (refresh) ---------- */
+.fab {
+  position: fixed; right: 16px; bottom: calc(var(--tabbar-h) + 16px + env(safe-area-inset-bottom));
+  z-index: 50; width: 50px; height: 50px; border-radius: 16px;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  display: grid; place-items: center; color: #fff;
+  box-shadow: 0 8px 22px rgba(109,92,255,.4);
+  transition: transform .15s;
+}
+.fab:active { transform: scale(.9); }
+.fab svg { width: 22px; height: 22px; }
+.fab.spin svg { animation: spin 1s linear infinite; }
+</style>
+</head>
+<body>
+
+<!-- APP BAR -->
+<header class="appbar">
+  <div class="brand" aria-label="StreamHunt">
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <defs>
+        <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#6d5cff"/><stop offset="1" stop-color="#00c2ff"/>
+        </linearGradient>
+      </defs>
+      <rect width="64" height="64" rx="16" fill="url(#lg)"/>
+      <path d="M26 18l20 14-20 14z" fill="#fff"/>
+    </svg>
+    <span>StreamHunt</span><span class="beta">PRO</span>
+  </div>
+  <div class="spacer"></div>
+  <button class="icon-btn" id="searchToggle" aria-label="Toggle search">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+  </button>
+</header>
+
+<div class="searchbar" id="searchbar">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+  <input id="searchInput" type="search" placeholder="Search channels, music, sports…" autocomplete="off">
+</div>
+
+<!-- HOME -->
+<main class="view active" id="view-home">
+  <div class="hero">
+    <h2>Everything live, in one place.</h2>
+    <p>Channels, sports links &amp; music — decrypted and ready to play.</p>
+    <div class="stats">
+      <div class="stat"><b id="statChannels">–</b><span>Channels</span></div>
+      <div class="stat"><b id="statSports">–</b><span>Sports</span></div>
+      <div class="stat"><b id="statMusic">–</b><span>Music</span></div>
+    </div>
+  </div>
+
+  <section class="rail">
+    <div class="rail-head">
+      <h3><span class="tag" style="margin:0">Live</span> Matches</h3>
+      <span class="count" id="matchCount"></span>
+    </div>
+    <div class="rail-body" id="matchRail"></div>
+  </section>
+
+  <section class="rail">
+    <div class="rail-head">
+      <h3><span class="tag" style="margin:0">Epic</span> Decrypted Links</h3>
+      <span class="count" id="epicCount"></span>
+    </div>
+    <div class="rail-body" id="epicRail"></div>
+  </section>
+
+  <section class="rail">
+    <div class="rail-head">
+      <h3><span class="tag" style="margin:0">Trending</span> Channels</h3>
+      <span class="count" id="tvCount"></span>
+    </div>
+    <div class="rail-body" id="tvRail"></div>
+  </section>
+
+  <section class="rail">
+    <div class="rail-head">
+      <h3><span class="tag" style="margin:0">Fresh</span> Music</h3>
+      <span class="count" id="musicCount"></span>
+    </div>
+    <div class="rail-body" id="musicRail"></div>
+  </section>
+</main>
+
+<!-- SPORTS -->
+<main class="view" id="view-sports">
+  <div class="view-head">
+    <h1>Sports</h1>
+    <p>Live fixtures — every match with multiple server options.</p>
+  </div>
+  <div class="chips" id="matchFilters">
+    <button class="chip active" data-state="active">Live &amp; Upcoming</button>
+    <button class="chip" data-state="live">Live</button>
+    <button class="chip" data-state="upcoming">Upcoming</button>
+    <button class="chip" data-state="finished">Finished</button>
+  </div>
+  <div class="status-line" id="matchStatus"></div>
+  <div class="grid" id="matchGrid"></div>
+
+  <div class="rail" style="margin-top:8px">
+    <div class="rail-head">
+      <h3><span class="tag" style="margin:0">All</span> Sports Sources — Epic + TNT, Sky, ESPN &amp; more</h3>
+      <span class="count" id="sportsChannelsCount"></span>
+    </div>
+    <div class="status-line" id="sportsChannelsStatus"></div>
+    <div class="grid" id="sportsChannelsGrid"></div>
+  </div>
+
+  <div class="rail" style="margin-top:8px">
+    <div class="rail-head">
+      <h3><span class="tag" style="margin:0">Epic</span> Deep-Linked Streams</h3>
+      <button class="chip" id="epicRescan">Rescan</button>
+    </div>
+    <div class="status-line" id="epicStatus"></div>
+    <div class="grid" id="epicGrid"></div>
+  </div>
+</main>
+
+<!-- TV -->
+<main class="view" id="view-tv">
+  <div class="view-head">
+    <h1>Channels</h1>
+    <p>Live TV, shows, movies, news &amp; more — worldwide.</p>
+  </div>
+  <div class="chips" id="tvCategories">
+    <button class="chip active" data-cat="TV">Live TV</button>
+    <button class="chip" data-cat="SERIES">TV Shows</button>
+    <button class="chip" data-cat="MOVIES">Movies</button>
+    <button class="chip" data-cat="NEWS">News</button>
+    <button class="chip" data-cat="KIDS">Kids</button>
+    <button class="chip" data-cat="DOCS">Documentary</button>
+  </div>
+  <div class="toolbar">
+    <select class="select" id="countrySelect"><option value="all">All countries</option></select>
+  </div>
+  <div class="grid" id="tvGrid"></div>
+</main>
+
+<!-- MUSIC -->
+<main class="view" id="view-music">
+  <div class="view-head">
+    <h1>Music</h1>
+    <p>Non-stop music channels.</p>
+  </div>
+  <div class="grid" id="musicGrid"></div>
+</main>
+
+<!-- FAB -->
+<button class="fab" id="fabRefresh" aria-label="Refresh feed">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+</button>
+
+<!-- PLAYER -->
+<div class="modal" id="playerModal" aria-hidden="true">
+  <div class="sheet" role="dialog" aria-label="Player">
+    <div class="player-wrap">
+      <video id="mainVideo" controls playsinline></video>
+      <div class="spinner" id="playerSpinner"></div>
+    </div>
+    <div class="sheet-info">
+      <div class="meta">
+        <b id="modalTitle">Loading…</b>
+        <span id="modalDesc"></span>
+      </div>
+      <button class="icon-btn" id="forceRetry" aria-label="Force retry">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+      </button>
+      <button class="icon-btn" id="closeModal" aria-label="Close player">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="stream-row" id="modalStreams"></div>
+  </div>
+</div>
+
+<div id="toastContainer"></div>
+
+<!-- TAB BAR -->
+<nav class="tabbar" aria-label="App navigation">
+  <button class="tab active" data-view="home" aria-label="Home">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg>
+    <span>Home</span>
+  </button>
+  <button class="tab" data-view="sports" aria-label="Sports">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 3c3 3.5 3 6 0 9s-3 8 0 9M3.5 9.5c4 1.5 13 1.5 17 0M3.5 14.5c4-1.5 13-1.5 17 0"/></svg>
+    <span>Sports</span>
+  </button>
+  <button class="tab" data-view="tv" aria-label="TV">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M8 3l4 3 4-3"/></svg>
+    <span>TV</span>
+  </button>
+  <button class="tab" data-view="music" aria-label="Music">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>
+    <span>Music</span>
+  </button>
+</nav>
+
+<script>
+(() => {
+'use strict';
+
+// ---------- STATE ----------
+const state = {
+  view: 'home',
+  query: '',
+  searchOpen: false,
+  empire: { TV: [], SPORTS: [], MUSIC: [], MOVIES: [], SERIES: [], KIDS: [], NEWS: [], DOCS: [] },
+  matches: [],
+  matchState: 'active',
+  tvCategory: 'TV',
+  tvItems: [],
+  country: 'all',
+  countries: [],
+  hls: null,
+  queue: [],
+  queueIndex: 0,
+  queueMeta: null,
+  streamTimer: null,
+  streamToken: 0,
+  playNonce: 0,
+  sourceAttempts: [],
+  sourceIndex: 0
+};
+
+const el = {
+  video: document.getElementById('mainVideo'),
+  spinner: document.getElementById('playerSpinner'),
+  modal: document.getElementById('playerModal'),
+  modalTitle: document.getElementById('modalTitle'),
+  modalDesc: document.getElementById('modalDesc'),
+  modalStreams: document.getElementById('modalStreams'),
+  searchbar: document.getElementById('searchbar'),
+  searchInput: document.getElementById('searchInput'),
+  countrySelect: document.getElementById('countrySelect'),
+  matchGrid: document.getElementById('matchGrid'),
+  matchStatus: document.getElementById('matchStatus'),
+  epicGrid: document.getElementById('epicGrid'),
+  epicStatus: document.getElementById('epicStatus'),
+  sportsGrid: document.getElementById('sportsChannelsGrid'),
+  sportsStatus: document.getElementById('sportsChannelsStatus'),
+  tvGrid: document.getElementById('tvGrid'),
+  musicGrid: document.getElementById('musicGrid'),
+  matchRail: document.getElementById('matchRail'),
+  epicRail: document.getElementById('epicRail'),
+  tvRail: document.getElementById('tvRail'),
+  musicRail: document.getElementById('musicRail')
+};
+
+// ---------- HELPERS ----------
+function escapeHtml(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
+
+function proxyStreamUrl(url, item) {
+  const params = new URLSearchParams({ url });
+  if (item && item.referer) params.set('ref', item.referer);
+  if (item && item.userAgent) params.set('ua', item.userAgent);
+  return `/api/v1/proxy?${params.toString()}`;
+}
+
+function showToast(message, type = 'info') {
+  const container = document.getElementById('toastContainer');
+  const toast = document.createElement('div');
+  toast.className = 'toast' + (type === 'error' ? ' error' : '');
+  toast.textContent = message;
+  container.appendChild(toast);
+  setTimeout(() => {
+    toast.classList.add('hide');
+    setTimeout(() => toast.remove(), 300);
+  }, 3400);
+}
+
+function skeletonCard(wide = false) {
+  return `<button class="card skeleton${wide ? ' wide' : ''}" tabindex="-1" aria-hidden="true">
+    <div class="card-media"></div>
+    <div class="sk-line title"></div><div class="sk-line short"></div>
+  </button>`;
+}
+function skeletons(n = 8, wide = false) { return Array(n).fill(skeletonCard(wide)).join(''); }
+
+function emptyState(title, message) {
+  return `<div class="empty"><h4>${escapeHtml(title)}</h4><p>${escapeHtml(message)}</p></div>`;
+}
+
+// ---------- CARDS ----------
+function cardHtml(item, wide = false) {
+  const decrypted = /decrypt|clearkey/i.test(item.description || '');
+  const logo = item.thumbnailUrl
+    ? `<img src="${escapeHtml(item.thumbnailUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()"><span class="fallback" style="display:none">${escapeHtml((item.title || '?')[0] || '?')}</span>`
+    : `<span class="fallback">${escapeHtml((item.title || '?')[0] || '?')}</span>`;
+  return `<button class="card${wide ? ' wide' : ''}" data-url="${escapeHtml(item.streamManifestUrl || '')}">
+    <div class="card-media">
+      ${logo}
+      <span class="badge-live">LIVE</span>
+      ${decrypted ? '<span class="badge-decrypt">DECRYPTED</span>' : ''}
+    </div>
+    <div class="card-body">
+      <div class="title">${escapeHtml(item.title || 'Live')}</div>
+      <div class="sub">${escapeHtml(item.description || item.countryName || 'Live stream')}</div>
+    </div>
+  </button>`;
+}
+
+function serverLabel(stream) {
+  if (stream && stream.server) return String(stream.server);
+  const title = String((stream && stream.title) || '').toUpperCase();
+  if (/epic/i.test(title)) return 'EPIC';
+  const networks = ['TNT SPORTS', 'SKY SPORTS', 'ESPN', 'BEIN SPORTS', 'DAZN', 'FOX SPORTS', 'CBS SPORTS', 'NBC SPORTS', 'SUPERSPORT', 'CANAL+', 'TUDN', 'ELEVEN SPORTS', 'PREMIER SPORTS', 'SPORTSNET', 'TSN', 'PARAMOUNT', 'PEACOCK', 'WILLOW', 'VIAPLAY', 'TELEMUNDO'];
+  const hit = networks.find((n) => title.includes(n));
+  if (hit) return hit;
+  if (title) return title.replace(/\b(HD|SD|UHD|FHD|4K|LIVE)\b.*$/, '').trim().split(/\s+/).slice(0, 2).join(' ');
+  return 'SERVER';
+}
+
+function kickoffLabel(match) {
+  if (!match || match.state !== 'pre' || !match.startTime) return '';
+  const d = new Date(match.startTime);
+  return isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function groupByLeague(matches) {
+  const groups = [];
+  const map = new Map();
+  for (const m of matches) {
+    const league = m.league || 'Other';
+    if (!map.has(league)) { const g = { league, matches: [] }; map.set(league, g); groups.push(g); }
+    map.get(league).matches.push(m);
+  }
+  return groups;
+}
+
+function matchCard(match) {
+  const live = match.state === 'in';
+  const stateClass = live ? 'live' : match.state === 'post' ? 'finished' : '';
+  const label = live ? 'LIVE' : match.state === 'post' ? 'FT' : (kickoffLabel(match) || match.status || 'SOON');
+  const streams = match.streams || [];
+  const servers = [];
+  const seenServers = new Set();
+  for (const s of streams) {
+    const name = serverLabel(s).toUpperCase();
+    if (!seenServers.has(name)) { seenServers.add(name); servers.push(name); }
+  }
+  const chips = servers.slice(0, 3).map((s) => `<span class="server-chip${/EPIC/.test(s) ? ' epic' : ''}">${escapeHtml(s)}</span>`).join('');
+  const more = servers.length > 3 ? `<span class="server-chip more">+${servers.length - 3}</span>` : '';
+  const serverRow = servers.length
+    ? `<div class="match-servers">${chips}${more}</div>`
+    : '<p class="match-note">No stream link yet</p>';
+  return `<button class="match-card" data-event="${escapeHtml(match.id)}">
+    <div class="match-top">
+      <span class="match-league">${escapeHtml(match.league || '')}</span>
+      <span class="match-state ${stateClass}">${escapeHtml(label)}</span>
+    </div>
+    <div class="match-teams">
+      <div class="match-team">${teamBits(match.homeTeam, match.state)}</div>
+      <span class="match-vs">VS</span>
+      <div class="match-team away">${teamBits(match.awayTeam, match.state)}</div>
+    </div>
+    ${serverRow}
+  </button>`;
+}
+
+function teamBits(team, stateValue) {
+  const name = team && team.name ? team.name : 'TBD';
+  const logo = team && team.logo
+    ? `<img src="${escapeHtml(team.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">`
+    : `<span>${escapeHtml(name.slice(0, 1).toUpperCase())}</span>`;
+  const score = stateValue === 'pre' ? '' : `<span class="score">${escapeHtml((team && team.score) == null ? '' : team.score)}</span>`;
+  return `<span class="team-logo">${logo}</span><b>${escapeHtml(name)}</b>${score}`;
+}
+
+// ---------- VIEW / TABS ----------
+function setView(view) {
+  state.view = view;
+  document.querySelectorAll('main.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
+  document.querySelectorAll('.tabbar .tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
+  history.replaceState(null, '', `#${view}`);
+  window.scrollTo({ top: 0 });
+}
+
+document.querySelectorAll('.tabbar .tab').forEach((tab) => {
+  tab.addEventListener('click', () => setView(tab.dataset.view));
+});
+
+// ---------- DATA LOADERS ----------
+async function loadCountries() {
+  try {
+    const res = await fetch('/api/v1/countries');
+    if (!res.ok) throw new Error('countries');
+    const json = await res.json();
+    state.countries = Array.isArray(json.data) ? json.data : [];
+    const region = (navigator.language || 'en').split('-')[1];
+    let detected = region ? region.toLowerCase() : 'all';
+    if (detected === 'gb') detected = 'uk';
+    state.country = state.countries.some((c) => c.code === detected) ? detected : 'all';
+    el.countrySelect.innerHTML = [
+      '<option value="all">All countries</option>',
+      ...state.countries.map((c) => `<option value="${escapeHtml(c.code)}">${escapeHtml(c.name || c.code.toUpperCase())} (${c.count})</option>`)
+    ].join('');
+    el.countrySelect.value = state.country;
+  } catch (e) { console.warn('countries unavailable', e); }
+}
+
+function splitEmpire(data) {
+  const buckets = { TV: [], SPORTS: [], MUSIC: [], MOVIES: [], SERIES: [], KIDS: [], NEWS: [], DOCS: [] };
+  (data || []).forEach((item, index) => {
+    item._idx = index;
+    (buckets[item.category] || buckets.TV).push(item);
+  });
+  state.empire = buckets;
+}
+
+async function loadEmpire(opts = {}) {
+  const { refresh = false, category = '', store = true } = opts;
+  const params = new URLSearchParams({ limit: '600' });
+  if (refresh) params.set('epic', 'live');
+  if (category) params.set('category', category);
+  if (state.country !== 'all') params.set('country', state.country);
+  try {
+    const res = await fetch(`/api/v1/empire?${params.toString()}`);
+    if (!res.ok) throw new Error('empire failed');
+    const json = await res.json();
+    const data = Array.isArray(json.data) ? json.data : [];
+    if (store) splitEmpire(data);
+    return data;
+  } catch (e) {
+    console.error(e);
+    showToast('Could not reach the feed. Tap refresh.', 'error');
+    return [];
+  }
+}
+
+function applySearch() {
+  const q = state.query.trim().toLowerCase();
+  const filter = (list) => q ? list.filter((i) => `${i.title} ${i.description}`.toLowerCase().includes(q)) : list;
+  return { TV: filter(state.empire.TV), SPORTS: filter(state.empire.SPORTS), MUSIC: filter(state.empire.MUSIC) };
+}
+
+// ---------- RENDER ----------
+function renderHome() {
+  const { TV, SPORTS, MUSIC } = applySearch();
+  const epicList = SPORTS.filter((i) => /empire-epic/i.test(i.id) || /decrypt/i.test(i.description || ''));
+  const matches = state.matches.filter((m) => m.state !== 'post' && (m.streams || []).length > 0);
+
+  document.getElementById('statChannels').textContent = state.empire.TV.length || '–';
+  document.getElementById('statSports').textContent = state.empire.SPORTS.length || '–';
+  document.getElementById('statMusic').textContent = state.empire.MUSIC.length || '–';
+  document.getElementById('matchCount').textContent = matches.length ? `${matches.length} live` : '';
+  document.getElementById('epicCount').textContent = epicList.length ? `${epicList.length}` : '';
+  document.getElementById('tvCount').textContent = TV.length ? `${TV.length}` : '';
+  document.getElementById('musicCount').textContent = MUSIC.length ? `${MUSIC.length}` : '';
+
+  el.matchRail.innerHTML = matches.length
+    ? matches.slice(0, 12).map((m) => matchCard(m)).join('')
+    : emptyState('No live matches right now', 'Fixtures appear as soon as the provider publishes them.');
+  const epicFallback = epicList.length ? epicList : SPORTS.filter((i) => !/empire-epic/i.test(i.id) && !/decrypt/i.test(i.description || ''));
+  el.epicRail.innerHTML = epicList.length
+    ? epicList.slice(0, 14).map((i) => cardHtml(i, true)).join('')
+    : epicFallback.length
+      ? epicFallback.slice(0, 14).map((i) => cardHtml(i, true)).join('')
+      : emptyState('Scanning for decrypted links…', 'Deep-linked EpicSport streams land here. Hit refresh to rescan.');
+  el.tvRail.innerHTML = TV.length
+    ? TV.slice(0, 14).map((i) => cardHtml(i)).join('')
+    : skeletons(6);
+  el.musicRail.innerHTML = MUSIC.length
+    ? MUSIC.slice(0, 14).map((i) => cardHtml(i)).join('')
+    : skeletons(6);
+}
+
+function renderSports() {
+  const { SPORTS } = applySearch();
+  const isEpic = (i) => /empire-epic/i.test(i.id) || /decrypt/i.test(i.description || '');
+  const epicList = SPORTS.filter(isEpic);
+  const channels = SPORTS.filter((i) => !isEpic(i));
+
+  const groups = groupByLeague(state.matches);
+  const competitionCount = new Set(state.matches.map((m) => m.league || 'Other')).size;
+  el.matchStatus.textContent = state.matches.length
+    ? `${state.matches.length} fixture(s) across ${competitionCount} competition${competitionCount > 1 ? 's' : ''}`
+    : 'Loading fixtures…';
+  el.matchGrid.innerHTML = state.matches.length
+    ? groups.map((g) => `
+        <div class="league-section">
+          <div class="league-head">
+            <span class="league-name">${escapeHtml(g.league)}</span>
+            <span class="count">${g.matches.length}</span>
+          </div>
+        </div>
+        ${g.matches.map(matchCard).join('')}`).join('')
+    : emptyState('No fixtures found', 'Try changing the filter or come back a bit later.');
+
+  // One combined sports category: Epic decrypted links + official networks
+  // (TNT Sports, Sky Sports, ESPN, beIN, DAZN, Fox, CBS, ...) — never rely on Epic alone.
+  const combined = [...epicList, ...channels];
+  const networks = new Set();
+  for (const c of channels) {
+    const label = String(c.description || '').split('•')[0].trim();
+    if (label) networks.add(label);
+  }
+  document.getElementById('sportsChannelsCount').textContent = combined.length ? `${combined.length}` : '';
+  el.sportsStatus.textContent = combined.length
+    ? `${channels.length} network channel${channels.length === 1 ? '' : 's'} from ${networks.size || Math.max(1, new Set(channels.map((c) => (c.description || '').split('•')[0].trim())).size)} provider(s) + ${epicList.length} decrypted Epic source${epicList.length === 1 ? '' : 's'}`
+    : 'Loading sports sources…';
+  el.sportsGrid.innerHTML = combined.length
+    ? combined.map((i) => cardHtml(i, true)).join('')
+    : emptyState('No sports sources yet', 'Tap refresh — official networks (TNT, Sky, ESPN…) load from the catalog while Epic decodes in the background.');
+
+  el.epicStatus.textContent = epicList.length ? `${epicList.length} decrypted source(s) ready` : 'Scanning EpicSport hosts…';
+  el.epicGrid.innerHTML = epicList.length
+    ? epicList.map((i) => cardHtml(i, true)).join('')
+    : emptyState('No decrypted links yet', 'Tap Rescan — the engine will fetch, bypass and decrypt fresh sources.');
+}
+
+function renderTv() {
+  const source = state.tvCategory === 'TV' ? state.empire.TV : state.tvItems;
+  const q = state.query.trim().toLowerCase();
+  const list = q ? source.filter((i) => `${i.title} ${i.description}`.toLowerCase().includes(q)) : source;
+  const categoryName = state.tvCategory === 'TV' ? 'channels' : state.tvCategory.toLowerCase();
+  el.tvGrid.innerHTML = list.length
+    ? list.map((i) => cardHtml(i)).join('')
+    : emptyState(`No ${categoryName} found`, state.query ? `Nothing matches “${state.query}”.` : 'Try another country or category, or refresh.');
+}
+
+function renderMusic() {
+  const { MUSIC } = applySearch();
+  el.musicGrid.innerHTML = MUSIC.length
+    ? MUSIC.map((i) => cardHtml(i)).join('')
+    : emptyState('No music channels', state.query ? `Nothing matches “${state.query}”.` : 'Tap refresh to reload.');
+}
+
+function renderAll() {
+  renderHome();
+  renderSports();
+  renderTv();
+  renderMusic();
+}
+
+// ---------- MATCHES ----------
+async function loadMatches() {
+  el.matchStatus.textContent = 'Loading fixtures…';
+  try {
+    const params = new URLSearchParams({ limit: '80' });
+    if (state.matchState !== 'active') params.set('state', state.matchState);
+    const res = await fetch(`/api/v1/sports/events?${params.toString()}`);
+    if (!res.ok) throw new Error('events failed');
+    const json = await res.json();
+    state.matches = Array.isArray(json.data) ? json.data : [];
+  } catch (e) {
+    console.error(e);
+    state.matches = [];
+  }
+}
+
+// ---------- PLAYBACK (proven fallback chain) ----------
+function playbackAttempts(item) {
+  const src = item.streamManifestUrl || '';
+  const isHls = /\.m3u8(\?|$)|mpegurl/i.test(src);
+  const attempts = [];
+  if (isHls) {
+    attempts.push({ src: `${proxyStreamUrl(src, item)}&_r=${++state.playNonce}`, hls: true });
+    if (item.referer || item.userAgent) attempts.push({ src: `${proxyStreamUrl(src)}&_r=${++state.playNonce}`, hls: true });
+    attempts.push({ src, hls: true });
+  } else {
+    attempts.push({ src, hls: false });
+    attempts.push({ src: `${proxyStreamUrl(src, item)}&_r=${++state.playNonce}`, hls: false });
+  }
+  return attempts;
+}
+
+function clearStreamTimer() {
+  if (state.streamTimer) { clearTimeout(state.streamTimer); state.streamTimer = null; }
+}
+
+function resetVideo() {
+  clearStreamTimer();
+  state.streamToken += 1;
+  if (state.hls) { state.hls.destroy(); state.hls = null; }
+  el.video.pause();
+  el.video.removeAttribute('src');
+  el.video.load();
+}
+
+function tryPlaybackSource(token) {
+  if (token !== state.streamToken) return;
+  const item = state.queue[state.queueIndex];
+  const attempt = state.sourceAttempts[state.sourceIndex];
+  if (!item || !attempt) { handleStreamFailure(); return; }
+
+  const fail = () => {
+    if (token !== state.streamToken) return;
+    clearStreamTimer();
+    if (state.hls) { state.hls.destroy(); state.hls = null; }
+    el.video.pause();
+    el.video.removeAttribute('src');
+    el.video.load();
+    state.sourceIndex += 1;
+    if (state.sourceIndex < state.sourceAttempts.length) {
+      showToast('Trying another playback route…');
+      tryPlaybackSource(token);
+    } else {
+      handleStreamFailure();
+    }
+  };
+
+  clearStreamTimer();
+  state.streamTimer = setTimeout(fail, 18000);
+  el.spinner.style.display = 'grid';
+
+  if (attempt.hls && window.Hls && Hls.isSupported()) {
+    const hls = new Hls({
+      enableWorker: true,
+      lowLatencyMode: true,
+      manifestLoadingTimeOut: 15000,
+      manifestLoadingMaxRetry: 3,
+      levelLoadingTimeOut: 15000,
+      fragLoadingTimeOut: 20000,
+      fragLoadingMaxRetry: 3
+    });
+    state.hls = hls;
+    hls.loadSource(attempt.src);
+    hls.attachMedia(el.video);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      if (token !== state.streamToken) return;
+      clearStreamTimer();
+      el.spinner.style.display = 'none';
+      el.video.play().catch(() => {});
+    });
+    hls.on(Hls.Events.ERROR, (_event, data) => {
+      if (!data || !data.fatal) return;
+      fail();
+    });
+  } else {
+    el.video.src = attempt.src;
+    el.video.addEventListener('loadedmetadata', () => {
+      if (token !== state.streamToken) return;
+      clearStreamTimer();
+      el.spinner.style.display = 'none';
+      el.video.play().catch(() => {});
+    }, { once: true });
+    el.video.addEventListener('error', fail, { once: true });
+    el.video.play().catch(() => {});
+  }
+}
+
+function updateModalInfo(item) {
+  const meta = state.queueMeta;
+  const total = state.queue.length;
+  el.modalTitle.textContent = meta ? meta.name : (item.title || 'Live Channel');
+  const details = [];
+  if (meta && meta.league) details.push(meta.league);
+  if (total > 1) details.push(`Source ${state.queueIndex + 1} of ${total}`);
+  el.modalDesc.textContent = details.join(' • ') || item.description || '';
+  el.modalStreams.innerHTML = total > 1
+    ? state.queue.map((entry, index) => `
+        <button type="button" class="stream-pill${index === state.queueIndex ? ' active-stream' : ''}" data-switch="${index}">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          <span>${escapeHtml(entry.title || `Source ${index + 1}`)}</span>
+        </button>`).join('')
+    : '';
+}
+
+function playQueueItem() {
+  clearStreamTimer();
+  resetVideo();
+  let item = state.queue[state.queueIndex];
+  while (item && !(String(item.streamManifestUrl || '').trim())) {
+    state.queueIndex += 1;
+    item = state.queue[state.queueIndex];
+  }
+  if (!item) { handleStreamFailure(); return; }
+  updateModalInfo(item);
+  state.sourceAttempts = playbackAttempts(item);
+  state.sourceIndex = 0;
+  tryPlaybackSource(state.streamToken);
+}
+
+function handleStreamFailure() {
+  clearStreamTimer();
+  if (state.queueIndex + 1 < state.queue.length) {
+    state.queueIndex += 1;
+    showToast(`Source unavailable — trying backup ${state.queueIndex + 1} of ${state.queue.length}…`);
+    playQueueItem();
+    return;
+  }
+  el.spinner.style.display = 'none';
+  showToast('All sources failed. Tap ⟳ or pick another link.', 'error');
+}
+
+function openPlayer(item) {
+  if (!item || !item.streamManifestUrl) { showToast('No playable stream found.', 'error'); return; }
+  state.queue = [item];
+  state.queueIndex = 0;
+  state.queueMeta = null;
+  el.modal.classList.add('active');
+  el.modal.setAttribute('aria-hidden', 'false');
+  document.body.style.overflow = 'hidden';
+  el.spinner.style.display = 'grid';
+  playQueueItem();
+}
+
+function openMatch(match) {
+  const streams = (match.streams || [])
+    .filter((stream) => stream && (stream.streamManifestUrl || stream.url))
+    .map((stream, index) => {
+      const server = serverLabel(stream);
+      return {
+        id: `${match.id}-${index}`,
+        category: 'SPORTS',
+        title: server,
+        description: stream.title && stream.title !== server ? stream.title : (match.league || ''),
+        streamManifestUrl: stream.streamManifestUrl || stream.url || '',
+        referer: stream.referer || '',
+        userAgent: stream.userAgent || ''
+      };
+    });
+  if (!streams.length) { showToast('No stream link found for this match yet.', 'error'); return; }
+  state.queue = streams;
+  state.queueIndex = 0;
+  const kickoff = kickoffLabel(match) || (match.status || '');
+  state.queueMeta = {
+    name: `${(match.homeTeam && match.homeTeam.name) || 'TBD'} vs ${(match.awayTeam && match.awayTeam.name) || 'TBD'}`,
+    league: [match.league, match.state === 'pre' ? kickoff : match.status].filter(Boolean).join(' • ')
+  };
+  el.modal.classList.add('active');
+  el.modal.setAttribute('aria-hidden', 'false');
+  document.body.style.overflow = 'hidden';
+  el.spinner.style.display = 'grid';
+  playQueueItem();
+}
+
+function closeModal() {
+  el.modal.classList.remove('active');
+  el.modal.setAttribute('aria-hidden', 'true');
+  document.body.style.overflow = '';
+  resetVideo();
+  state.queue = [];
+  state.queueIndex = 0;
+  state.queueMeta = null;
+  el.modalStreams.innerHTML = '';
+  el.spinner.style.display = 'none';
+}
+
+// ---------- EVENTS ----------
+document.getElementById('closeModal').addEventListener('click', closeModal);
+document.getElementById('forceRetry').addEventListener('click', () => {
+  showToast('Forcing a fresh retry…');
+  playQueueItem();
+});
+el.modal.addEventListener('click', (e) => { if (e.target === el.modal) closeModal(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+el.modalStreams.addEventListener('click', (e) => {
+  const pill = e.target.closest('.stream-pill');
+  if (!pill) return;
+  state.queueIndex = Number(pill.dataset.switch) || 0;
+  playQueueItem();
+});
+
+document.getElementById('searchToggle').addEventListener('click', () => {
+  state.searchOpen = !state.searchOpen;
+  el.searchbar.classList.toggle('show', state.searchOpen);
+  if (state.searchOpen) el.searchInput.focus();
+  else { el.searchInput.value = ''; state.query = ''; renderAll(); }
+});
+el.searchInput.addEventListener('input', (e) => {
+  state.query = e.target.value;
+  renderAll();
+});
+
+document.getElementById('matchFilters').addEventListener('click', async (e) => {
+  const chip = e.target.closest('.chip');
+  if (!chip) return;
+  document.querySelectorAll('#matchFilters .chip').forEach((c) => c.classList.remove('active'));
+  chip.classList.add('active');
+  state.matchState = chip.dataset.state;
+  el.matchGrid.innerHTML = skeletons(6, true);
+  await loadMatches();
+  renderSports();
+  renderHome();
+});
+
+el.countrySelect.addEventListener('change', async (e) => {
+  state.country = e.target.value;
+  el.tvGrid.innerHTML = skeletons(8);
+  if (state.tvCategory === 'TV') {
+    await loadEmpire({ category: 'TV' });
+    renderTv();
+    renderHome();
+  } else {
+    state.tvItems = await loadEmpire({ category: state.tvCategory, store: false });
+    renderTv();
+  }
+});
+
+document.getElementById('tvCategories').addEventListener('click', async (e) => {
+  const chip = e.target.closest('.chip');
+  if (!chip || chip.classList.contains('active')) return;
+  document.querySelectorAll('#tvCategories .chip').forEach((c) => c.classList.remove('active'));
+  chip.classList.add('active');
+  state.tvCategory = chip.dataset.cat;
+  el.tvGrid.innerHTML = skeletons(8);
+  if (state.tvCategory === 'TV') {
+    await loadEmpire({ category: 'TV' });
+    renderTv();
+    renderHome();
+  } else {
+    state.tvItems = await loadEmpire({ category: state.tvCategory, store: false });
+    renderTv();
+  }
+});
+
+document.getElementById('epicRescan').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  el.epicStatus.textContent = 'Bypassing & decrypting EpicSport hosts…';
+  await loadEmpire({ refresh: true });
+  renderSports();
+  renderHome();
+  btn.disabled = false;
+});
+
+document.getElementById('fabRefresh').addEventListener('click', async function () {
+  this.classList.add('spin');
+  showToast('Refreshing the empire feed…');
+  await loadEmpire({ refresh: true });
+  await loadMatches();
+  renderAll();
+  this.classList.remove('spin');
+});
+
+// Global click routing for cards (rails + grids share delegation)
+document.body.addEventListener('click', (e) => {
+  const matchBtn = e.target.closest('[data-event]');
+  if (matchBtn) {
+    const match = state.matches.find((m) => String(m.id) === String(matchBtn.dataset.event));
+    if (match) { openMatch(match); return; }
+  }
+  const card = e.target.closest('.card:not(.skeleton)');
+  if (!card || !card.dataset.url) return;
+  const { TV, SPORTS, MUSIC } = state.empire;
+  const item = [...TV, ...SPORTS, ...MUSIC].find((i) => i.streamManifestUrl === card.dataset.url);
+  if (item) openPlayer(item);
+});
+
+// ---------- INIT ----------
+(async function init() {
+  el.matchRail.innerHTML = skeletons(4, true);
+  el.epicRail.innerHTML = skeletons(4, true);
+  el.tvRail.innerHTML = skeletons(6);
+  el.musicRail.innerHTML = skeletons(6);
+  el.matchGrid.innerHTML = skeletons(6, true);
+  el.tvGrid.innerHTML = skeletons(8);
+  el.musicGrid.innerHTML = skeletons(8);
+
+  const initialView = (location.hash || '').replace('#', '');
+  if (['home', 'sports', 'tv', 'music'].includes(initialView)) setView(initialView);
+
+  await Promise.all([loadCountries(), loadEmpire(), loadMatches()]);
+  renderAll();
+
+  setInterval(() => { loadMatches().then(renderAll); }, 90000);
+})();
+
+})();
+</script>
+</body>
+</html>

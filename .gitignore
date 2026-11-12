@@ -1,0 +1,20 @@
+# secrets & credentials
+.env
+*.key
+*.pem
+authorized_keys
+
+# logs & dumps
+*.log
+dump.rdb
+server.log
+redis.log
+
+# node & build outputs
+node_modules/
+dist/
+tmp/
+
+# os/editor
+.DS_Store
+Thumbs.db

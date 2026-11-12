@@ -1,0 +1,1953 @@
+import Fastify, { FastifyInstance } from 'fastify';
+import fastifyStatic from '@fastify/static';
+import path from 'path';
+import http from 'http';
+import https from 'https';
+import { Readable } from 'stream';
+import Redis from 'ioredis';
+import { URL } from 'url';
+import net from 'net';
+import dns from 'dns/promises';
+import util from 'util';
+import fs from 'fs';
+import { deepHarvest, type HarvestedStream } from './deep-scraper';
+
+// --- CONFIGURATION ---
+const PORT = Number(process.env.PORT || 3000);
+const TCP_PORT = Number(process.env.TCP_PORT || 3001); // New TCP Port
+const STREAMS_PER_CATEGORY = Number(process.env.STREAMS_PER_CATEGORY || 120);
+const CATALOG_TTL_MS = Number(process.env.CATALOG_TTL_MS || 5 * 60 * 1000);
+const SHADOW_TTL_MS = Number(process.env.SHADOW_TTL_MS || 2 * 60 * 1000); // 2 mins for shadow data
+const SECTION_CACHE_TTL = Number(process.env.SECTION_CACHE_TTL || 120);
+const FETCH_TIMEOUT_MS = Number(process.env.FETCH_TIMEOUT_MS || 60000);
+const MAX_PROXY_BYTES = Number(process.env.MAX_PROXY_BYTES || 25 * 1024 * 1024);
+const AGGRESSIVE_MODE = process.env.AGGRESSIVE_MODE === 'true';
+
+// --- DIRECTORIES ---
+const FRONTEND_DIR = path.join(__dirname, '..', 'frontend');
+
+// --- REDIS ---
+const redis = new Redis(process.env.REDIS_URL || 'redis://localhost:6379', {
+ enableOfflineQueue: false,
+ maxRetriesPerRequest: 1,
+ connectTimeout: 3000,
+ retryStrategy: (times) => Math.min(times * 500, 5000)
+});
+let redisReady = false;
+redis.on('ready', () => { redisReady = true; console.log('[Redis] Connected'); });
+redis.on('close', () => { redisReady = false; });
+redis.on('error', (error) => console.log(`[Redis] Error: ${error.message}`));
+
+// --- HELPERS ---
+async function cacheGet(key: string): Promise<string | null> {
+ if (!redisReady) return null;
+ try { return await redis.get(key); } catch (e) { return null; }
+}
+async function cacheSet(key: string, value: string, ttlSeconds: number): Promise<void> {
+ if (!redisReady) return;
+ try { await redis.set(key, value, 'EX', ttlSeconds); } catch (e) { console.log(`[Redis] Set failed: ${e}`); }
+}
+
+// --- SCHEMA ---
+interface LiveSection {
+ id: string;
+ category: 'TV' | 'SPORTS' | 'MUSIC' | 'MOVIES' | 'SERIES' | 'KIDS' | 'NEWS' | 'DOCS';
+ title: string;
+ description: string;
+ thumbnailUrl: string;
+ streamManifestUrl: string;
+ isLive: boolean;
+ country?: string;
+ countryName?: string;
+ userAgent?: string;
+ referer?: string;
+}
+
+const regionNames = (() => {
+ try { return new Intl.DisplayNames(['en'], { type: 'region' }); } catch { return null; }
+})();
+function countryName(code: string): string {
+ if (!code) return '';
+ try { return regionNames?.of(code.toUpperCase()) || code.toUpperCase(); } catch { return code.toUpperCase(); }
+}
+
+// --- SMART STREAM RESOLVER (The Bypass Engine) ---
+class SmartStreamResolver {
+ private static http = http;
+ private static https = https;
+
+ // The Core Bypass Function
+ static async resolveStream(url: string, sourceUrl?: string): Promise<ResponseInfo> {
+ const target = new URL(url);
+ const headers: Record<string, string> = {
+ 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+ 'Accept': '*/*',
+ 'Accept-Language': 'en-US,en;q=0.9',
+ 'Cache-Control': 'no-cache',
+ 'Connection': 'keep-alive'
+ };
+
+ // 1. Smart Referer Injection (Critical for Official Sites)
+ let referer = '';
+ let origin = '';
+ 
+ if (sourceUrl) {
+ try {
+ const source = new URL(sourceUrl);
+ if (source.hostname.includes('espn.com')) { referer = 'https://www.espn.com/'; origin = 'https://www.espn.com'; }
+ else if (source.hostname.includes('skysports.com')) { referer = 'https://www.skysports.com/'; origin = 'https://www.skysports.com'; }
+ else if (source.hostname.includes('dazn.com')) { referer = 'https://global.dazn.com/'; origin = 'https://global.dazn.com'; }
+ else if (source.hostname.includes('paramountplus.com')) { referer = 'https://www.paramountplus.com/'; origin = 'https://www.paramountplus.com'; }
+ else if (source.hostname.includes('peacocktv.com')) { referer = 'https://www.peacocktv.com/'; origin = 'https://www.peacocktv.com'; }
+ else if (source.hostname.includes('sky.com')) { referer = 'https://www.sky.com/'; origin = 'https://www.sky.com'; }
+ else if (source.hostname.includes('foxsports.com')) { referer = 'https://www.foxsports.com/'; origin = 'https://www.foxsports.com'; }
+ else { referer = sourceUrl; origin = source.origin; }
+ } catch {}
+ }
+
+ if (referer) headers.Referer = referer;
+ if (origin) headers.Origin = origin;
+
+ return new Promise((resolve, reject) => {
+ const lib = target.protocol === 'https:' ? this.https: this.http;
+ const req = lib.request(target, { method: 'GET', headers, timeout: 30000 }, (res) => {
+ const chunks: Buffer[] = [];
+ let size = 0;
+ res.on('data', (chunk: Buffer) => { size += chunk.length; chunks.push(chunk); });
+ res.on('end', () => {
+ const body = Buffer.concat(chunks);
+ resolve({
+ status: res.statusCode || 200,
+ headers: res.headers,
+ body: body,
+ finalUrl: target.toString()
+ });
+ });
+ res.on('error', reject);
+ });
+ req.on('error', reject);
+ req.on('timeout', () => req.destroy(new Error('Smart Resolver Timeout')));
+ req.end();
+ });
+ }
+}
+
+interface ResponseInfo {
+ status: number;
+ headers: http.IncomingHttpHeaders;
+ body: Buffer;
+ finalUrl: string;
+}
+
+// --- BRUTAL FORCE SCRAPER (Enhanced) ---
+class BrutalScraper {
+ static async resolveSourceIp(url: string): Promise<string> {
+ try {
+ const parsed = new URL(url);
+ const hostname = parsed.hostname;
+ const addresses = await dns.resolve4(hostname);
+ if (addresses.length > 0) {
+ const ip = addresses[0];
+ console.log(`[DNS] Resolved ${hostname} -> ${ip}`);
+ return url.replace(hostname, ip);
+ }
+ } catch (e) { console.log(`[DNS] Resolution failed for ${url}: ${e}`); }
+ return url;
+ }
+
+ static async scrapeBrutal(url: string): Promise<PlaylistEntry[]> {
+ try {
+ const response = await fetch(url, {
+ headers: {
+ 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+ 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+ 'Accept-Language': 'en-US,en;q=0.9',
+ 'DNT': '1',
+ 'Connection': 'keep-alive'
+ },
+ signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+ });
+ if (!response.ok) throw new Error(`HTTP ${response.status}`);
+ const html = await response.text();
+
+ const entries: PlaylistEntry[] = [];
+
+ const sourceRegex = /<source[^>]*src="([^"]+)"/gi;
+ let match;
+ while ((match = sourceRegex.exec(html)) !== null) {
+ const src = match[1];
+ if (this.isValidStreamUrl(src)) {
+ entries.push({ url: src, title: 'Direct Source', logo: '', group: 'Aggressive Scrub', tvgId: '', country: '', userAgent: '', referer: url });
+ }
+ }
+
+ const videoRegex = /<video[^>]*poster="([^"]*)"[^>]*>/gi;
+ while ((match = videoRegex.exec(html)) !== null) {
+ const poster = match[1];
+ if (poster) {
+ entries.push({ url: '', title: 'Video Player', logo: poster, group: 'Visual Source', tvgId: '', country: '', userAgent: '', referer: url });
+ }
+ }
+
+ const aggressivePatterns = [
+ /(https?:\/\/[^\s"']+\.m3u8[^\s"']*)/gi,
+ /(https?:\/\/[^\s"']+\.mpd[^\s"']*)/gi,
+ /(https?:\/\/[^\s"']+\.mp4[^\s"']*)/gi,
+ /(https?:\/\/[^\s"']+\/stream[^\s"']*)/gi
+ ];
+
+ for (const pattern of aggressivePatterns) {
+ while ((match = pattern.exec(html)) !== null) {
+ const src = match[1];
+ if (this.isValidStreamUrl(src) && !entries.some(e => e.url === src)) {
+ entries.push({ url: src, title: `Found via Regex ${pattern}`, logo: '', group: 'Brute Force', tvgId: '', country: '', userAgent: '', referer: url });
+ }
+ }
+ }
+
+ const iframeRegex = /<iframe[^>]*src="([^"]*)"[^>]*>/gi;
+ while ((match = iframeRegex.exec(html)) !== null) {
+ const src = match[1];
+ if (src && (src.includes('m3u8') || src.includes('stream'))) {
+ entries.push({ url: src, title: 'Embedded Stream', logo: '', group: 'Iframe Source', tvgId: '', country: '', userAgent: '', referer: url });
+ }
+ }
+
+ try {
+  for (const found of deepHarvest(html, url)) {
+  if (!this.isValidStreamUrl(found.url)) continue;
+  if (entries.some((e) => e.url === found.url)) continue;
+  entries.push({ url: found.url, title: `Deep Decode (${found.chain})`, logo: '', group: 'Deep Decode', tvgId: '', country: '', userAgent: found.userAgent, referer: found.referer || url });
+  }
+ } catch (e) { console.warn(`[BRUTAL] deep harvest failed for ${url}: ${e}`); }
+
+ if (entries.length > 0) {
+ console.log(`[BRUTAL] Found ${entries.length} streams from ${url}`);
+ return entries;
+ }
+ return [];
+ } catch (error) {
+ console.warn(`[BRUTAL] Failed to scrub ${url}: ${error}`);
+ return [];
+ }
+ }
+
+ private static isValidStreamUrl(url: string): boolean {
+ if (!url) return false;
+ const value = url.toLowerCase();
+ const falsePositives = ['.jpg', '.jpeg', '.png', '.gif', '.css', '.js', '.woff', '.ttf', '.svg'];
+ if (falsePositives.some(ext => value.includes(ext))) return false;
+ return /m3u8|mpd|mp4|stream/i.test(value);
+ }
+}
+
+// --- SHADOW NETWORK SCRAPER (New) ---
+class ShadowNetwork {
+ static async fetchShadowData(targetUrl: string): Promise<PlaylistEntry[]> {
+ try {
+ const shadowUrls = [
+ `https://r.jina.ai/http://${targetUrl}`,
+ `https://r.jina.ai/http://www.${targetUrl}`,
+ `https://r.jina.ai/http://m.${targetUrl}`
+ ];
+ const results = await Promise.allSettled(shadowUrls.map(url => fetch(url).then(r => r.text()).catch(() => '')));
+ const html = results.find((r, i) => r.status === 'fulfilled' && r.value.length > 100)?.value || '';
+ if (!html) return [];
+
+ const entries: PlaylistEntry[] = [];
+ const sourceRegex = /<source[^>]*src="([^"]+)"/gi;
+ let match;
+ while ((match = sourceRegex.exec(html)) !== null) {
+ const src = match[1];
+ if (this.isValidStreamUrl(src)) {
+ entries.push({ url: src, title: 'Shadow Mirror', logo: '', group: 'Shadow Network', tvgId: '', country: '', userAgent: '', referer: targetUrl });
+ }
+ }
+ return entries;
+ } catch (e) { return []; }
+ }
+ private static isValidStreamUrl(url: string): boolean {
+ if (!url) return false;
+ return /m3u8|mpd|mp4|stream/i.test(url.toLowerCase());
+ }
+}
+
+// --- EPICSPORT DEEP-LINK ENGINE (Jtoken bypass + mirror network + embed recursion) ---
+class EpicSportScraper {
+ private static cookieJar = new Map<string, string>();
+ private static resolvedHost: string | null = null;
+ private static sessionAt = 0;
+ private static readonly SESSION_TTL_MS = 5 * 60 * 1000;
+ private static readonly UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+ // Verified mirror network: epicsport.me (Jtoken-protected) + server-rendered mirrors
+ private static readonly GATEWAY = 'https://epicsport.me';
+ private static readonly MIRRORS = ['https://epicsport.live', 'http://ww19.epicsport.me', 'https://epic-sports.live'];
+ private static readonly CATEGORY_PATHS = ['', 'football', 'cricket', 'basketball'];
+
+ private static cookieHeader(): string {
+  return [...this.cookieJar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+ }
+
+ private static harvestCookies(res: Response): void {
+  const raw = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+  for (const line of raw) {
+  const [pair] = line.split(';');
+  const eq = pair.indexOf('=');
+  if (eq > 0) this.cookieJar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+  }
+ }
+
+ // 1. JTOKEN CHALLENGE BYPASS — replays the exact browser dance:
+ //    GET / -> challenge page with window.location.replace(js-token URL) + sid cookie
+ //    GET js-token URL (with cookie) -> 302 -> real host (wwN.epicsport.me)
+ //    GET real host (with cookies) -> real content
+ static async authenticate(): Promise<string> {
+  if (this.resolvedHost && Date.now() - this.sessionAt < this.SESSION_TTL_MS) return this.resolvedHost;
+  const sessionCookie = (await cacheGet('epic:sid')) || '';
+  if (sessionCookie) { const [k, v] = sessionCookie.split('='); if (k && v) this.cookieJar.set(k, v); }
+  try {
+  const first = await fetch(this.GATEWAY, { headers: { 'User-Agent': this.UA, 'Accept': 'text/html' }, redirect: 'manual', signal: AbortSignal.timeout(15000) });
+  this.harvestCookies(first);
+  const gate = await first.text();
+  const tokenUrl = /window\.location\.replace\('([^']+)'\)/.exec(gate)?.[1];
+  if (tokenUrl) {
+  const second = await fetch(tokenUrl, { headers: { 'User-Agent': this.UA, 'Referer': this.GATEWAY + '/' }, redirect: 'manual', signal: AbortSignal.timeout(15000) });
+  this.harvestCookies(second);
+  const location = second.headers.get('location');
+  if (location) {
+  const real = new URL(location, this.GATEWAY);
+  this.resolvedHost = real.origin;
+  this.sessionAt = Date.now();
+  const sid = [...this.cookieJar.entries()].find(([k]) => k.toLowerCase() === 'sid');
+  if (sid) await cacheSet('epic:sid', `${sid[0]}=${sid[1]}`, 86400);
+  console.log(`[EPIC] Jtoken bypass OK -> ${this.resolvedHost} (cookies: ${this.cookieJar.size})`);
+  return this.resolvedHost;
+  }
+  }
+  } catch (e) { console.warn(`[EPIC] Jtoken bypass failed: ${e}`); }
+  this.resolvedHost = null;
+  return '';
+ }
+
+ private static async fetchDocument(url: string, referer?: string): Promise<string> {
+  const headers: Record<string, string> = {
+  'User-Agent': this.UA,
+  'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+  'Connection': 'keep-alive'
+  };
+  const cookies = this.cookieHeader();
+  if (cookies) headers['Cookie'] = cookies;
+  if (referer) headers['Referer'] = referer;
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  this.harvestCookies(response);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return await response.text();
+ }
+
+ private static absolutize(href: string, base: string): string | null {
+  try { return new URL(href, base).toString(); } catch { return null; }
+ }
+
+ // 2. MATCH DISCOVERY — pulls every play.php deep link from index/category pages
+ private static matchLinks(html: string, base: string): Set<string> {
+  const found = new Set<string>();
+  const patterns = [
+  /location\.href\s*=\s*'(play\.php\/[^']+)'/gi,
+  /href\s*=\s*"(play\.php\/[^"]+)"/gi,
+  /"(play\.php\/[^"']+)"/gi
+  ];
+  for (const pattern of patterns) {
+  let m: RegExpExecArray | null;
+  while ((m = pattern.exec(html)) !== null) {
+  const abs = this.absolutize(m[1], base + '/');
+  if (abs) found.add(abs);
+  }
+  }
+  return found;
+ }
+
+ // 3. PIPED-STREAM PARSER — player2.html style links carry options after '|'
+ //    e.g. https://host/live/index.m3u8?s=..&e=..|user-agent=Mozilla|referer=0|origin=...
+ private static parsePipedStream(raw: string, pageUrl: string): PlaylistEntry | null {
+  const segments = raw.split('|').map((s) => s.trim());
+  const url = segments[0]?.replace(/&amp;/g, '&');
+  if (!url || !this.isStreamUrl(url)) return null;
+  let userAgent = '';
+  let referer = pageUrl;
+  let origin = '';
+  for (const segment of segments.slice(1)) {
+  const eq = segment.indexOf('=');
+  if (eq < 0) continue;
+  const key = segment.slice(0, eq).toLowerCase();
+  const value = segment.slice(eq + 1);
+  if (key === 'user-agent' && value !== '0') userAgent = value;
+  else if (key === 'referer') referer = (value === '0' || value === '1') ? pageUrl : value;
+  else if (key === 'origin') origin = value;
+  }
+  try { if (referer) referer = new URL(referer, pageUrl).toString(); } catch { referer = pageUrl; }
+  return { url, title: 'EpicSport Stream', logo: '', group: 'EpicSport', tvgId: '', country: '', userAgent, referer };
+ }
+
+ private static isStreamUrl(url: string): boolean {
+  const value = url.toLowerCase();
+  if (!/^https?:\/\//.test(value)) return false;
+  if (/\.(jpg|jpeg|png|gif|css|js|woff2?|ttf|svg)(\?|$)/.test(value)) return false;
+  return /\.m3u8(\?|$)|\.mpd(\?|$)|\.mp4(\?|$)|\/play\.php\?id=|\/tolive\//.test(value);
+ }
+
+ // 5. EMBED PAYLOAD DECRYPTION — durbinlive-style players hide manifests in
+ //    `encrypted = "<base64>"` blobs XOR-ed with `decryptionKey` (default SecureKey123!)
+ //    Decrypted payload often also carries clearkey kid/key for DASH playback.
+ private static decryptEmbedded(html: string): { text: string; clearkey: string } {
+  const empty = { text: '', clearkey: '' };
+  try {
+  const encrypted = /(?:let|var|const)\s+encrypted\s*=\s*"([^"]{20,})"/.exec(html)?.[1];
+  if (!encrypted) return empty;
+  const key = /(?:let|var|const)\s+decryptionKey\s*=\s*"([^"]+)"/.exec(html)?.[1] || 'SecureKey123!';
+  const decoded = Buffer.from(encrypted, 'base64');
+  if (decoded.length === 0) return empty;
+  let output = '';
+  for (let i = 0; i < decoded.length; i++) output += String.fromCharCode(decoded[i] ^ key.charCodeAt(i % key.length));
+  if (!/m3u8|mpd|mp4/i.test(output)) return empty;
+  const kid = /(?:const|let|var)\s+kid\s*=\s*['"]([a-f0-9]{32})['"]/i.exec(output)?.[1] || '';
+  const ckey = /(?:const|let|var)\s+key\s*=\s*['"]([a-f0-9]{32})['"]/i.exec(output)?.[1] || '';
+  return { text: output, clearkey: kid && ckey ? `${kid}:${ckey}` : '' };
+  } catch { return empty; }
+ }
+
+ // 6. PLAY-PAGE EXTRACTION — direct streams + embed recursion (awaited) + payload decryption
+  private static cleanMatchTitle(raw: string): string {
+   let title = String(raw || '').replace(/\s+/g, ' ').trim();
+   title = title.replace(/\s*[|·:\-–—]\s*(?:epics?ports?(?:\s*(?:me|live|hd|official))*|watch\s*live|live\s*stream(?:ing)?|stream\d*|hd)\s*[\s|·:\-–—]*(?:live|hd|online)?\s*$/i, '');
+   title = title.replace(/^(?:watch|stream)\s*[:\-–—]\s*/i, '').trim();
+   return title.slice(0, 120);
+  }
+
+  private static extractFromPage(html: string, pageUrl: string, depth: number, out: Map<string, PlaylistEntry>, pending: Promise<void>[] = [], visited: Set<string> = new Set()): void {
+   const pageTitle = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] || '';
+   const matchTitle = this.cleanMatchTitle(pageTitle);
+   const grab = (raw: string, clearkey = '') => {
+   const entry = this.parsePipedStream(raw, pageUrl);
+   if (entry) {
+   if (matchTitle && entry.title === 'EpicSport Stream') entry.title = matchTitle;
+   if (clearkey && !entry.clearkey) entry.clearkey = clearkey;
+   if (!out.has(entry.url)) out.set(entry.url, entry);
+   }
+   };
+  const scan = (text: string, clearkey = '') => {
+  let m: RegExpExecArray | null;
+  const onclick = /changeIframe\('([^']+)'\)/gi;
+  while ((m = onclick.exec(text)) !== null) grab(m[1], clearkey);
+
+  const srcAttr = /(?:data-src|src)\s*=\s*["']([^"']+)["']/gi;
+  while ((m = srcAttr.exec(text)) !== null) grab(m[1], clearkey);
+
+  const rawRegex = /https?:\/\/[^\s"'<>|]+\.m3u8(?:\?[^\s"'<>|]*)?/gi;
+  while ((m = rawRegex.exec(text)) !== null) grab(m[0], clearkey);
+
+  const dashRegex = /https?:\/\/[^\s"'<>|]+\.mpd(?:\?[^\s"'<>|]*)?/gi;
+  while ((m = dashRegex.exec(text)) !== null) grab(m[0], clearkey);
+
+  const mp4Regex = /https?:\/\/[^\s"'<>|]+\.mp4(?:\?[^\s"'<>|]*)?/gi;
+  while ((m = mp4Regex.exec(text)) !== null) grab(m[0], clearkey);
+  };
+  scan(html);
+
+  const decrypted = this.decryptEmbedded(html);
+  if (decrypted.text) {
+   scan(decrypted.text, decrypted.clearkey);
+   console.log(`[EPIC] Decrypted embed payload from ${new URL(pageUrl).hostname} (clearkey: ${decrypted.clearkey ? 'yes' : 'no'})`);
+  }
+
+  try {
+   for (const found of deepHarvest(html + '\n' + decrypted.text, pageUrl)) {
+    if (!this.isStreamUrl(found.url) || out.has(found.url)) continue;
+    out.set(found.url, { url: found.url, title: matchTitle || 'EpicSport Stream', logo: '', group: 'EpicSport', tvgId: '', country: '', userAgent: found.userAgent, referer: found.referer || pageUrl });
+   }
+  } catch (e) { console.warn(`[EPIC] deep harvest failed for ${pageUrl}: ${e}`); }
+
+  if (depth < 1) {
+  const embedRegex = /(?:changeIframe\(|(?:data-src|src)\s*=\s*["'])\s*(https?:\/\/[^"'\s)]+\.(?:html|php)[^"'\s)]*)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = embedRegex.exec(html)) !== null) {
+  const embedUrl = m[1].replace(/&amp;/g, '&');
+  if (visited.has(embedUrl) || out.size >= 25) continue;
+  visited.add(embedUrl);
+  const embedTask = this.fetchDocument(embedUrl, pageUrl)
+  .then((embedHtml) => this.extractFromPage(embedHtml, embedUrl, depth + 1, out, pending, visited))
+  .catch(() => {});
+  pending.push(embedTask);
+  }
+  }
+ }
+
+ // 7. FULL PIPELINE — bypass gateway, discover matches, deep-harvest streams
+ static async scrape(maxMatches = 12): Promise<PlaylistEntry[]> {
+  const results: PlaylistEntry[] = [];
+  const bases: string[] = [];
+  const gatewayHost = await this.authenticate();
+  if (gatewayHost) bases.push(gatewayHost);
+  bases.push(...this.MIRRORS);
+
+ for (const base of bases) {
+ try {
+ const targets = new Set<string>();
+ for (const category of this.CATEGORY_PATHS) {
+ const pageUrl = category ? `${base}/${category}` : base;
+ try {
+ const html = await this.fetchDocument(pageUrl, base);
+ if (!html || html.length < 500) continue;
+ for (const link of this.matchLinks(html, pageUrl)) targets.add(link);
+ } catch (e) { console.log(`[EPIC] Category ${pageUrl} unavailable: ${e}`); }
+ }
+ if (targets.size === 0) continue;
+  console.log(`[EPIC] ${base} -> ${targets.size} match page(s)`);
+  const pageList = [...targets].slice(0, maxMatches);
+ const harvested = new Map<string, PlaylistEntry>();
+ const pending: Promise<void>[] = [];
+ await Promise.all(pageList.map(async (playUrl) => {
+ try {
+ const html = await this.fetchDocument(playUrl, base);
+ this.extractFromPage(html, playUrl, 0, harvested, pending);
+ } catch {}
+ }));
+ await Promise.all(pending);
+ await new Promise((r) => setTimeout(r, 500));
+ for (const entry of harvested.values()) results.push(entry);
+  if (results.length > 0) break;
+  } catch (e) { console.warn(`[EPIC] Base ${base} failed: ${e}`); }
+  }
+
+  console.log(`[EPIC] Deep-link harvest complete: ${results.length} stream(s)`);
+  return results;
+ }
+}
+
+// --- PROVIDERS & CATALOG ---
+interface PlaylistEntry {
+ title: string; url: string; logo: string; group: string; tvgId: string; country: string; userAgent: string; referer: string; clearkey?: string;
+}
+
+// --- STREAM OVERRIDES ---
+// Replace dead catalog URLs without touching code:
+//   STREAM_OVERRIDES='{"TNTSports1.uk":"https://...","http://old/url.m3u8":"https://..."}'
+// or create backend/stream-overrides.json with the same shape.
+// Keys can be a tvg-id, an exact channel title, or the old stream URL.
+type StreamOverrides = Record<string, string>;
+function normalizeOverrideKey(value: string): string { return String(value || '').trim().toLowerCase(); }
+function loadStreamOverrides(): StreamOverrides {
+ const overrides: StreamOverrides = {};
+ const raw = process.env.STREAM_OVERRIDES;
+ if (raw) {
+  try { Object.assign(overrides, JSON.parse(raw)); } catch (error) { console.warn(`[Overrides] Invalid STREAM_OVERRIDES JSON: ${error}`); }
+ }
+ try {
+  const file = path.join(__dirname, 'stream-overrides.json');
+  if (fs.existsSync(file)) { Object.assign(overrides, JSON.parse(fs.readFileSync(file, 'utf8'))); console.log(`[Overrides] Loaded ${Object.keys(overrides).length} entr(ies) from stream-overrides.json`); }
+ } catch (error) { console.warn(`[Overrides] Unable to load stream-overrides.json: ${error}`); }
+ return overrides;
+}
+const STREAM_OVERRIDES = loadStreamOverrides();
+function applyStreamOverrides(entries: PlaylistEntry[]): void {
+ const keys = Object.keys(STREAM_OVERRIDES);
+ if (!keys.length) return;
+ const lookup = new Map<string, string>(keys.map((key) => [normalizeOverrideKey(key), STREAM_OVERRIDES[key]] as [string, string]));
+ let applied = 0;
+ for (const entry of entries) {
+  for (const candidate of [entry.url, entry.tvgId, entry.tvgId.split('@')[0], entry.title]) {
+   const replacement = candidate ? lookup.get(normalizeOverrideKey(candidate)) : undefined;
+   if (replacement && /^https?:\/\//i.test(replacement) && replacement !== entry.url) { entry.url = replacement; applied++; break; }
+  }
+ }
+ if (applied) console.log(`[Overrides] Applied ${applied} stream override(s)`);
+}
+
+type CatalogCategory = 'TV' | 'SPORTS' | 'MUSIC' | 'MOVIES' | 'SERIES' | 'KIDS' | 'NEWS' | 'DOCS';
+type Catalog = Record<CatalogCategory, PlaylistEntry[]>;
+type CountryCatalog = Record<string, PlaylistEntry[]>;
+interface CatalogSnapshot { at: number; byCategory: Catalog; byCountry: CountryCatalog; }
+
+class ScrapeEngine {
+ private static playlistCache: Map<string, { at: number; entries: PlaylistEntry[] }> = new Map();
+ private static catalogCache: Map<string, { at: number; entries: PlaylistEntry[] }> = new Map();
+ private static catalogTTL = CATALOG_TTL_MS;
+
+ static parsePlaylist(content: string): PlaylistEntry[] {
+ const entries: PlaylistEntry[] = [];
+ const lines = content.split(/\r?\n/);
+ let pending: { title: string; logo: string; group: string; tvgId: string; country: string; userAgent: string; referer: string; } | null = null;
+ for (const rawLine of lines) {
+ const line = rawLine.trim();
+ if (line.startsWith('#EXTINF:')) {
+ const commaIndex = line.lastIndexOf(',');
+ const title = commaIndex >= 0 ? line.slice(commaIndex + 1).trim(): 'Live Channel';
+ const logo = /tvg-logo="([^"]*)"/.exec(line)?.[1] || '';
+ const group = /group-title="([^"]*)"/.exec(line)?.[1] || '';
+ const tvgId = /tvg-id="([^"]*)"/.exec(line)?.[1] || '';
+ const explicitCountry = /tvg-country="([^"]*)"/.exec(line)?.[1] || '';
+ const idCountry = /\.([a-z]{2})@/i.exec(tvgId)?.[1] || '';
+ const country = (explicitCountry || idCountry).trim().toLowerCase();
+ const userAgent = /http-user-agent="([^"]*)"/.exec(line)?.[1] || '';
+ const referer = /http-referrer="([^"]*)"/.exec(line)?.[1] || '';
+ pending = { title, logo, group, tvgId, country, userAgent, referer };
+ } else if (line.startsWith('#EXTVLCOPT:') && pending) {
+ const userAgent = /http-user-agent=(.+)$/i.exec(line)?.[1]?.trim();
+ const referer = /http-referrer=(.+)$/i.exec(line)?.[1]?.trim();
+ if (userAgent) pending.userAgent = userAgent;
+ if (referer) pending.referer = referer;
+ } else if (pending && line && !line.startsWith('#')) {
+ entries.push({...pending, url: line });
+ pending = null;
+ }
+ }
+ return entries;
+ }
+ static cleanTitle(title: string): string {
+ return title.replace(/\s*\[(?:Geo-blocked|Not 24\/7)\]\s*/gi, ' ').replace(/\s*\(\d+[pi]\)\s*$/i, '').replace(/\s+/g, ' ').trim() || 'Live Channel';
+ }
+ static isPlayable(entry: PlaylistEntry): boolean {
+ if (!/^https?:\/\//i.test(entry.url)) return false;
+ if (!/\.m3u8(\?|$)/i.test(entry.url)) return false;
+ if (/\[Geo-blocked\]/i.test(entry.title)) return false;
+ return true;
+ }
+
+ static async fetchPlaylist(url: string, ttlMs = CATALOG_TTL_MS): Promise<PlaylistEntry[]> {
+ const cached = this.playlistCache.get(url);
+ if (cached && Date.now() - cached.at < ttlMs) return cached.entries;
+ try {
+ const response = await fetch(url, {
+ headers: { 'User-Agent': 'StreamHunt/2.0' },
+ signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+ });
+ if (!response.ok) throw new Error(`HTTP ${response.status}`);
+ const entries = this.parsePlaylist(await response.text());
+ this.playlistCache.set(url, { at: Date.now(), entries });
+ return entries;
+ } catch (error) { console.warn(`Playlist fetch failed for ${url}: ${error}`); return cached?.entries ?? []; }
+ }
+}
+
+class IptvCatalog {
+ private static snapshot: CatalogSnapshot | null = null;
+ private static inflight: Promise<Catalog> | null = null;
+ static categoryFor(group: string, title: string): CatalogCategory {
+ const value = `${group || ''} ${title || ''}`.toLowerCase();
+ if (/\bsport/.test(value)) return 'SPORTS';
+ if (/music|\bradio\b|vevo|\bmtv\b|hits?|\.fm\b/.test(value)) return 'MUSIC';
+ if (/movies?|cinema|films?/.test(value)) return 'MOVIES';
+ if (/series|tv\s*shows?|sitcom|drama|soap/.test(value)) return 'SERIES';
+ if (/\bkids?\b|children|cartoon|animation|baby/.test(value)) return 'KIDS';
+ if (/news|weather|politic/.test(value)) return 'NEWS';
+ if (/documentar|docu|science|histor|discovery|nat\s*geo|nature|wild|animal|educat/.test(value)) return 'DOCS';
+ return 'TV';
+ }
+
+ static async load(): Promise<Catalog> {
+ if (this.snapshot && Date.now() - this.snapshot.at < CATALOG_TTL_MS) return this.snapshot.byCategory;
+ if (this.inflight) return this.inflight;
+ this.inflight = this.build().finally(() => { this.inflight = null; });
+ return this.inflight;
+ }
+
+ static async countryEntries(code: string): Promise<PlaylistEntry[]> {
+ await this.load();
+ const key = (code || '').toLowerCase();
+ return this.snapshot?.byCountry[key] || [];
+ }
+
+ static async listCountries(): Promise<Array<{ code: string; name: string; count: number }>> {
+ await this.load();
+ const byCountry = this.snapshot?.byCountry || {};
+ return Object.entries(byCountry).map(([code, entries]) => ({ code, name: countryName(code), count: entries.length }))
+  .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+ }
+
+ private static async build(): Promise<Catalog> {
+ let entries = await ScrapeEngine.fetchPlaylist('https://iptv-org.github.io/iptv/index.m3u', CATALOG_TTL_MS);
+ if (!entries.length) {
+ console.warn('Primary catalog unavailable, falling back to category playlists');
+ const parts = await Promise.all([
+ 'https://iptv-org.github.io/iptv/categories/general.m3u',
+ 'https://iptv-org.github.io/iptv/categories/sports.m3u',
+ 'https://iptv-org.github.io/iptv/categories/music.m3u'
+  ].map((url) => ScrapeEngine.fetchPlaylist(url, CATALOG_TTL_MS)));
+  entries = parts.flat();
+  }
+  applyStreamOverrides(entries);
+  const byCategory: Catalog = { TV: [], SPORTS: [], MUSIC: [], MOVIES: [], SERIES: [], KIDS: [], NEWS: [], DOCS: [] };
+  const byCountry: CountryCatalog = {};
+  const seen = new Set<string>();
+  for (const entry of entries) {
+  if (!ScrapeEngine.isPlayable(entry)) continue;
+  const key = entry.tvgId || entry.url;
+  if (seen.has(key)) continue;
+  seen.add(key);
+  byCategory[IptvCatalog.categoryFor(entry.group, entry.title)].push(entry);
+  if (entry.country && /^[a-z]{2}$/.test(entry.country)) (byCountry[entry.country] ||= []).push(entry);
+  }
+ for (const category of Object.keys(byCategory) as CatalogCategory[]) {
+ if (category === 'SPORTS') {
+ byCategory[category].sort((a, b) => { const aOfficial = isOfficialSports(a.title) ? 0: 1; const bOfficial = isOfficialSports(b.title) ? 0: 1; if (aOfficial !== bOfficial) return aOfficial - bOfficial; return Number(b.url.startsWith('https')) - Number(a.url.startsWith('https')); });
+ continue;
+ }
+ byCategory[category].sort((a, b) => Number(b.url.startsWith('https')) - Number(a.url.startsWith('https')));
+ }
+ for (const code of Object.keys(byCountry)) {
+ byCountry[code].sort((a, b) => {
+ const aOfficial = isOfficialSports(a.title) ? 0: 1;
+ const bOfficial = isOfficialSports(b.title) ? 0: 1;
+ if (aOfficial !== bOfficial) return aOfficial - bOfficial;
+ return Number(b.url.startsWith('https')) - Number(a.url.startsWith('https'));
+ });
+ }
+  this.snapshot = { at: Date.now(), byCategory, byCountry };
+  console.log(`Catalog loaded: TV=${byCategory.TV.length} SPORTS=${byCategory.SPORTS.length} MUSIC=${byCategory.MUSIC.length} MOVIES=${byCategory.MOVIES.length} SERIES=${byCategory.SERIES.length} KIDS=${byCategory.KIDS.length} NEWS=${byCategory.NEWS.length} DOCS=${byCategory.DOCS.length} countries=${Object.keys(byCountry).length}`);
+  return byCategory;
+ }
+}
+
+// --- OFFICIAL SPORTS ---
+interface OfficialSportsNetwork { id: string; name: string; patterns: string[]; }
+const OFFICIAL_SPORTS_NETWORKS: OfficialSportsNetwork[] = [
+ { id: 'tnt', name: 'TNT Sports', patterns: ['tnt sport', 'tntsport', 'tnt'] },
+ { id: 'sky', name: 'Sky Sports', patterns: ['sky sport', 'skysport', 'sky sports'] },
+ { id: 'espn', name: 'ESPN', patterns: ['espn'] },
+ { id: 'bein', name: 'beIN Sports', patterns: ['bein'] },
+ { id: 'dazn', name: 'DAZN', patterns: ['dazn'] },
+ { id: 'fox', name: 'Fox Sports', patterns: ['fox sport'] },
+ { id: 'cbs', name: 'CBS Sports', patterns: ['cbs sport', 'cbs golazo', 'golazo'] },
+ { id: 'nbc', name: 'NBC Sports', patterns: ['nbc sport'] },
+ { id: 'supersport', name: 'SuperSport', patterns: ['supersport', 'super sport'] },
+ { id: 'canal', name: 'Canal+', patterns: ['canal+', 'canal sport', 'canal plus'] },
+ { id: 'movistar', name: 'Movistar', patterns: ['movistar'] },
+ { id: 'eleven', name: 'Eleven Sports', patterns: ['eleven sport'] },
+ { id: 'arena', name: 'Arena Sport', patterns: ['arena sport'] },
+ { id: 'sporttv', name: 'Sport TV', patterns: ['sport tv', 'sporttv'] },
+ { id: 'premier', name: 'Premier Sports', patterns: ['premier sport'] },
+ { id: 'sportsnet', name: 'Sportsnet', patterns: ['sportsnet'] },
+ { id: 'tsn', name: 'TSN', patterns: ['tsn'] },
+ { id: 'star', name: 'Star Sports', patterns: ['star sport'] },
+ { id: 'sony', name: 'Sony Sports', patterns: ['sony sport'] },
+ { id: 'willow', name: 'Willow', patterns: ['willow'] },
+ { id: 'league', name: 'League Networks', patterns: ['nba tv', 'nfl network', 'mlb network', 'nhl network'] },
+ { id: 'golf', name: 'Golf Channel', patterns: ['golf channel'] },
+ { id: 'match', name: 'Match TV', patterns: ['match!', 'match tv'] },
+ { id: 'viaplay', name: 'Viaplay', patterns: ['viaplay'] },
+ { id: 'tudn', name: 'TUDN', patterns: ['tudn'] },
+ { id: 'tyc', name: 'TyC Sports', patterns: ['tyc sport'] },
+ { id: 'dsports', name: 'DIRECTV Sports', patterns: ['d sports', 'directv sport'] },
+ { id: 'paramount', name: 'Paramount+', patterns: ['paramount'] },
+ { id: 'peacock', name: 'Peacock', patterns: ['peacock'] },
+ { id: 'btsport', name: 'BT Sport', patterns: ['bt sport'] },
+ { id: 'setanta', name: 'Setanta Sports', patterns: ['setanta'] },
+ { id: 'sportklub', name: 'Sport Klub', patterns: ['sport klub', 'sportklub'] },
+ { id: 'maxsport', name: 'Max Sport', patterns: ['max sport'] },
+ { id: 'novasport', name: 'Nova Sport', patterns: ['nova sport'] },
+ { id: 'vsport', name: 'V Sport', patterns: ['v sport'] },
+ { id: 'optus', name: 'Optus Sport', patterns: ['optus sport'] },
+ { id: 'ziggo', name: 'Ziggo Sport', patterns: ['ziggo sport'] },
+ { id: 'espndeportes', name: 'ESPN Deportes', patterns: ['espn deportes'] },
+ { id: 'telemundo', name: 'Telemundo Deportes', patterns: ['telemundo'] },
+ { id: 'fifaplus', name: 'FIFA+', patterns: ['fifa+', 'fifa plus'] },
+ { id: 'sporting', name: 'Sporting', patterns: ['sporting'] }
+];
+
+function matchOfficialNetwork(title: string): OfficialSportsNetwork | undefined {
+  const value = title.toLowerCase();
+  // \b guard: 'v sport' must match "V Sport HD" but not "CRTV Sports",
+  // 'd sports' must match "D SPORTS" but not "Band Sports", etc.
+  return OFFICIAL_SPORTS_NETWORKS.find((network) => network.patterns.some((pattern) => {
+    const escaped = pattern.replace(/[.+]/g, '\\$&');
+    return new RegExp(`\\b${escaped}`).test(value);
+  }));
+}
+function isOfficialSports(title: string): boolean { return Boolean(matchOfficialNetwork(title)); }
+function collectOfficialSports(entries: PlaylistEntry[]) {
+ const groups = OFFICIAL_SPORTS_NETWORKS.map((network) => ({ id: network.id, name: network.name, channels: [] as Array<{ id: string; title: string; thumbnailUrl: string; streamManifestUrl: string; category: string; isLive: boolean; userAgent: string; referer: string; }> }));
+ const byId = new Map(groups.map((group) => [group.id, group]));
+ const seen = new Set<string>();
+ for (const entry of entries) {
+ if (seen.has(entry.url)) continue;
+ const network = matchOfficialNetwork(entry.title);
+ if (!network) continue;
+ const group = byId.get(network.id);
+ if (!group || group.channels.length >= 24) continue;
+ seen.add(entry.url);
+ group.channels.push({ id: `official-${network.id}-${group.channels.length}`, title: ScrapeEngine.cleanTitle(entry.title), thumbnailUrl: entry.logo || '', streamManifestUrl: entry.url, category: 'SPORTS', isLive: true, userAgent: entry.userAgent || '', referer: entry.referer || '' });
+ }
+ return groups.filter((group) => group.channels.length > 0);
+}
+
+// --- SPORTS FINDER ---
+interface SportsTeam { name: string; shortName: string; logo: string; score: string; winner: boolean; }
+interface SportsStream { id: string; title: string; thumbnailUrl: string; streamManifestUrl: string; userAgent?: string; referer?: string; server?: string; }
+interface SportsEvent {
+ id: string; sport: string; league: string; leagueSlug: string; name: string; shortName: string;
+ homeTeam: SportsTeam; awayTeam: SportsTeam; state: 'pre' | 'in' | 'post'; status: string;
+ startTime: string; venue: string; broadcasts: string[]; espnUrl: string; streams: SportsStream[];
+ streamMatch: 'broadcaster' | 'league' | 'suggested' | 'none';
+}
+interface EspnLeague { sport: string; slug: string; label: string; }
+const ESPN_LEAGUES: EspnLeague[] = [
+ { sport: 'soccer', slug: 'eng.1', label: 'Premier League' }, { sport: 'soccer', slug: 'eng.2', label: 'Championship' },
+ { sport: 'soccer', slug: 'sco.1', label: 'Scottish Premiership' }, { sport: 'soccer', slug: 'esp.1', label: 'LaLiga' },
+ { sport: 'soccer', slug: 'ita.1', label: 'Serie A' }, { sport: 'soccer', slug: 'ger.1', label: 'Bundesliga' },
+ { sport: 'soccer', slug: 'fra.1', label: 'Ligue 1' }, { sport: 'soccer', slug: 'uefa.champions', label: 'Champions League' },
+ { sport: 'soccer', slug: 'uefa.europa', label: 'Europa League' }, { sport: 'soccer', slug: 'uefa.nations', label: 'Nations League' },
+ { sport: 'soccer', slug: 'usa.1', label: 'MLS' }, { sport: 'soccer', slug: 'mex.1', label: 'Liga MX' },
+ { sport: 'soccer', slug: 'bra.1', label: 'Brasileirao' }, { sport: 'soccer', slug: 'arg.1', label: 'Argentine Primera' },
+ { sport: 'soccer', slug: 'por.1', label: 'Primeira Liga' }, { sport: 'soccer', slug: 'ned.1', label: 'Eredivisie' },
+ { sport: 'soccer', slug: 'tur.1', label: 'Super Lig' }, { sport: 'soccer', slug: 'ind.1', label: 'Indian Super League' },
+ { sport: 'soccer', slug: 'aus.1', label: 'A-League' }, { sport: 'soccer', slug: 'jpn.1', label: 'J1 League' },
+ { sport: 'soccer', slug: 'kor.1', label: 'K League' }, { sport: 'basketball', slug: 'nba', label: 'NBA' },
+ { sport: 'basketball', slug: 'wnba', label: 'WNBA' }, { sport: 'basketball', slug: 'mens-college-basketball', label: 'NCAA Basketball' },
+ { sport: 'football', slug: 'nfl', label: 'NFL' }, { sport: 'football', slug: 'college-football', label: 'NCAA Football' },
+ { sport: 'baseball', slug: 'mlb', label: 'MLB' }, { sport: 'hockey', slug: 'nhl', label: 'NHL' },
+ { sport: 'mma', slug: 'ufc', label: 'UFC' }, { sport: 'tennis', slug: 'atp', label: 'ATP Tour' },
+ { sport: 'tennis', slug: 'wta', label: 'WTA Tour' }, { sport: 'racing', slug: 'f1', label: 'Formula 1' },
+ { sport: 'golf', slug: 'pga', label: 'PGA Tour' }, { sport: 'rugby', slug: '244293', label: 'Rugby Championship' },
+ { sport: 'rugby', slug: '180659', label: 'Six Nations' }, { sport: 'rugby', slug: '271937', label: 'Champions Cup' },
+ { sport: 'rugby', slug: '267979', label: 'Premiership Rugby' }, { sport: 'rugby', slug: '270557', label: 'United Rugby Championship' },
+ { sport: 'rugby', slug: '242041', label: 'Super Rugby Pacific' }, { sport: 'rugby', slug: '289262', label: 'Major League Rugby' },
+ { sport: 'rugby', slug: '289234', label: 'International Rugby' }, { sport: 'cricket', slug: '8039', label: 'Cricket World Cup' }
+];
+
+const SPORTS_CACHE_TTL = Number(process.env.SPORTS_CACHE_TTL_MS || 60000);
+const GENERIC_WORDS = new Set(['vs', 'v', 'the', 'of', 'a', 'and', 'league', 'cup', 'live', 'game', 'sports', 'sport', 'tv', 'network', 'channel', 'hd', 'sd', 'uhd', 'plus', 'en', 'espanol', 'de', 'la', 'net']);
+function normalizeText(value: string): string { return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
+function channelNumber(value: string): string {
+ const cleaned = normalizeText(value).replace(/\b\d{3,4}p\b/g, ' ').replace(/\b(uhd|fhd|hd|sd|4k|8k)\b/g, ' ');
+ const tokens = cleaned.split(' ').filter(Boolean);
+ for (let index = tokens.length - 1; index >= 0; index--) {
+  const match = tokens[index].match(/(\d{1,2})$/);
+  if (match) return match[1];
+ }
+ return '';
+}
+function tokenize(value: string): string[] { return normalizeText(value).split(' ').filter(Boolean); }
+function brandOf(value: string): string { const tokens = tokenize(value).filter((token) => !GENERIC_WORDS.has(token)); return tokens[0] || ''; }
+function teamFromCompetitor(competitor: any): SportsTeam { return { name: competitor?.team?.displayName || 'TBD', shortName: competitor?.team?.abbreviation || '', logo: competitor?.team?.logo || '', score: competitor?.score ?? '', winner: Boolean(competitor?.winner) }; }
+
+// --- SIMILARITY ENGINE ---
+// Grades how well a stream source title matches an event so *any* source
+// (known networks or unknown scraped pages) can be attached to the right match:
+//   both teams exact      -> 100+
+//   one team + competition -> 60+
+//   competition only      -> 25 (filler, used only when an event has no servers)
+const LEAGUE_ALIASES: Array<[RegExp, string]> = [
+  [/\bepl\b|english premier/, 'premier league'],
+  [/\bucl\b|champions/, 'champions league'],
+  [/\buel\b|europa/, 'europa league'],
+  [/la liga|laliga|spanish/, 'laliga'],
+  [/serie a/, 'serie a'],
+  [/bundesliga|german/, 'bundesliga'],
+  [/ligue 1|french/, 'ligue 1'],
+  [/eredivisie|dutch/, 'eredivisie'],
+  [/brasileir/, 'brasileirao'],
+  [/\bmls\b|major league soccer/, 'mls'],
+  [/\bnba\b/, 'nba'],
+  [/\bwnba\b/, 'wnba'],
+  [/\bnfl\b/, 'nfl'],
+  [/\bmlb\b/, 'mlb'],
+  [/\bnhl\b/, 'nhl'],
+  [/\bufc\b/, 'ufc'],
+  [/\batp\b/, 'atp'],
+  [/\bwta\b/, 'wta'],
+  [/\bf1\b|formula/, 'formula 1'],
+  [/cricket|odi|t20/, 'cricket'],
+  [/world cup/, 'world cup'],
+  [/super lig|turkish/, 'super lig'],
+  [/scottish/, 'scottish premiership']
+];
+
+function teamMatchScore(text: string, team?: SportsTeam): number {
+  if (!team) return 0;
+  const full = normalizeText(team.name || '');
+  const short = normalizeText(team.shortName || '');
+  if (!full && !short) return 0;
+  if (full && text.includes(full)) return 10;
+  // Abbreviations must match as whole tokens only — ESPN 3-letter codes
+  // ('BAT', 'PAR', 'ILL') must never prefix-match unrelated words.
+  const hasToken = (needle: string): boolean => new RegExp(`\\b${needle}\\b`).test(text);
+  if (short && short.length >= 3 && hasToken(short)) return 7;
+  const words = full.split(' ').filter((w) => w.length > 3 && !GENERIC_WORDS.has(w));
+  if (words.length) {
+    const hits = words.filter((w) => text.includes(w)).length;
+    if (hits === words.length) return 9;
+    if (hits >= 2) return 6;
+    if (hits === 1) return 3;
+  }
+  return 0;
+}
+
+// Detect the sport a source title belongs to so competition-only fillers
+// never attach a cricket page to a football event (football==soccer).
+function sportContext(text: string): string {
+  const value = normalizeText(text);
+  if (/cricket|odi|t20/.test(value)) return 'cricket';
+  if (/\bfootball\b|\bsoccer\b|laliga|serie a|bundesliga|ligue 1|premier league|eredivisie|brasileir|\bepl\b|\bmls\b/.test(value)) return 'football';
+  if (/basketball|\bnba\b|\bwnba\b|ncaa/.test(value)) return 'basketball';
+  if (/\bnfl\b|american football|college football/.test(value)) return 'football';
+  if (/rugby|six nations|champions cup/.test(value)) return 'rugby';
+  if (/\bmlb\b|baseball/.test(value)) return 'baseball';
+  if (/\bnhl\b|ice hockey|hockey/.test(value)) return 'icehockey';
+  if (/\bufc\b|mma|fight/.test(value)) return 'mma';
+  if (/tennis|\batp\b|\bwta\b/.test(value)) return 'tennis';
+  if (/golf|pga/.test(value)) return 'golf';
+  if (/\bf1\b|formula|racing/.test(value)) return 'racing';
+  return '';
+}
+
+function leagueMatchScore(text: string, event: SportsEvent): number {
+  const league = normalizeText(event.league);
+  if (league && text.includes(league)) return 8;
+  for (const [alias, name] of LEAGUE_ALIASES) {
+    if (alias.test(text) && (league.includes(name) || (league.length >= 6 && name.includes(league)))) return 6;
+  }
+  const tokens = league.split(' ').filter((t) => t.length > 2 && !GENERIC_WORDS.has(t));
+  if (tokens.length && tokens.some((t) => text.includes(t))) return 4;
+  const sport = normalizeText(event.sport);
+  if (sport && sport.length > 2 && text.includes(sport)) return 3;
+  return 0;
+}
+
+function epicEventScore(title: string, event: SportsEvent): number {
+  const text = normalizeText(title);
+  if (!text || text.length < 4) return 0;
+  const home = teamMatchScore(text, event.homeTeam);
+  const away = teamMatchScore(text, event.awayTeam);
+  const league = leagueMatchScore(text, event);
+  if (home > 0 && away > 0) return 100 + home + away;
+  if (Math.max(home, away) > 0 && league > 0) return 60 + Math.max(home, away) + league;
+  if (league >= 6) {
+    // Competition-only match: only trust it when both sides play the same sport.
+    const source = sportContext(text);
+    const target = sportContext(`${event.sport} ${event.league} ${event.homeTeam.name} ${event.awayTeam.name}`);
+    if (source && target && source === target) return 25;
+  }
+  return 0;
+}
+
+// Multi-server watch options: attach EpicSport deep-linked streams to the events
+// they belong to (graded similarity — team names, abbreviations, league aliases),
+// so one match exposes several servers, including from unknown scraped sources.
+async function mergeEpicServers(events: SportsEvent[]): Promise<void> {
+ if (!events.length) return;
+ let epicEntries: PlaylistEntry[] = [];
+ try {
+  const cachedEpic = await cacheGet('epic:scan:12');
+  if (cachedEpic) {
+   const parsed = JSON.parse(cachedEpic) as PlaylistEntry[];
+   if (Array.isArray(parsed)) epicEntries = parsed;
+  } else {
+   void EpicSportScraper.scrape(12)
+   .then((found) => { if (found.length) return cacheSet('epic:scan:12', JSON.stringify(found), 900); })
+   .catch(() => {});
+  }
+ } catch { return; }
+ if (!epicEntries.length) return;
+ let added = 0;
+ for (const event of events) {
+  for (const [index, entry] of epicEntries.entries()) {
+   if (!entry.url || isStreamDead(entry.url)) continue;
+   if (event.streams.some((s) => s.streamManifestUrl === entry.url)) continue;
+   const score = epicEventScore(entry.title, event);
+   // Strong similarity attaches anywhere; weak competition-only matches only
+   // fill events that would otherwise have zero or too few server options.
+   const minScore = event.streams.length === 0 ? 25 : event.streams.length < 3 ? 60 : 100;
+   if (score < minScore) continue;
+   event.streams.push({ id: `${event.id}-epic-${index}`, title: entry.title || 'EpicSport Server', thumbnailUrl: '', streamManifestUrl: entry.url, userAgent: entry.userAgent || '', referer: entry.referer || '', server: 'Epic' });
+   added++;
+  }
+  if (event.streams.length > 1) event.streams.sort((a, b) => Number((a.server || '') === 'Epic') - Number((b.server || '') === 'Epic'));
+ }
+ if (added) console.log(`[Sports] Attached ${added} EpicSport server option(s) to events by similarity match`);
+}
+
+class SportsFinder {
+ private static cache = new Map<string, { at: number; events: SportsEvent[] }>();
+ private static normalizeEvent(raw: any, league: EspnLeague): SportsEvent {
+ const competition = raw?.competitions?.[0] || {};
+ const competitors = competition.competitors || [];
+ const home = competitors.find((item: any) => item.homeAway === 'home') || competitors[0];
+ const away = competitors.find((item: any) => item.homeAway === 'away') || competitors[1];
+ const status = competition.status?.type || raw?.status?.type || {};
+ const broadcasts = Array.from(new Set<string>([...(competition.broadcasts || []).flatMap((item: any) => item.names || []),...(competition.geoBroadcasts || []).map((item: any) => item.media?.shortName).filter(Boolean)]));
+ const state = ['pre', 'in', 'post'].includes(status.state) ? status.state: 'pre';
+ const espnLink = (raw?.links || []).find((link: any) => link.href)?.href || `https://www.espn.com/${league.slug}`;
+ return { id: String(raw?.id || `${league.slug}-${raw?.date || Date.now()}`), sport: league.sport, league: league.label, leagueSlug: league.slug, name: raw?.name || `${home?.team?.displayName || 'TBD'} vs ${away?.team?.displayName || 'TBD'}`, shortName: raw?.shortName || '', homeTeam: teamFromCompetitor(home), awayTeam: teamFromCompetitor(away), state, status: status.shortDetail || status.detail || 'Scheduled', startTime: raw?.date || competition.date || '', venue: competition.venue?.fullName || raw?.venue?.fullName || '', broadcasts, espnUrl: espnLink, streams: [], streamMatch: 'none' };
+ }
+ private static async fetchLeague(league: EspnLeague, dateSuffix: string): Promise<SportsEvent[]> {
+ const url = `https://site.api.espn.com/apis/site/v2/sports/${league.sport}/${league.slug}/scoreboard${dateSuffix}`;
+ const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+ if (!response.ok) throw new Error(`HTTP ${response.status}`);
+ const json = await response.json() as any;
+ return (json.events || []).map((event: any) => SportsFinder.normalizeEvent(event, league));
+ }
+ static async getEvents(date?: string): Promise<SportsEvent[]> {
+ const normalizedDate = date && /^\d{8}$/.test(date) ? date: '';
+ const cacheKey = normalizedDate || 'today';
+ const cached = this.cache.get(cacheKey);
+ if (cached && Date.now() - cached.at < SPORTS_CACHE_TTL) return cached.events;
+ const dateSuffix = normalizedDate ? `?dates=${normalizedDate}`: '';
+ const results = await Promise.allSettled(ESPN_LEAGUES.map((league) => SportsFinder.fetchLeague(league, dateSuffix)));
+ const events: SportsEvent[] = [];
+ const seen = new Set<string>();
+ for (const result of results) {
+ if (result.status !== 'fulfilled') continue;
+ for (const event of result.value) {
+ if (seen.has(event.id)) continue;
+ seen.add(event.id);
+ events.push(event);
+ }
+ }
+ const stateOrder: Record<SportsEvent['state'], number> = { in: 0, pre: 1, post: 2 };
+ events.sort((a, b) => { const byState = stateOrder[a.state] - stateOrder[b.state]; if (byState !== 0) return byState; return a.startTime.localeCompare(b.startTime); });
+ this.cache.set(cacheKey, { at: Date.now(), events });
+ return events;
+ }
+ static matchesQuery(event: SportsEvent, query: string): boolean {
+ const tokens = tokenize(query).filter((token) => token !== 'vs' && token !== 'v');
+ if (!tokens.length) return true;
+ const words = tokenize([event.name, event.homeTeam.name, event.homeTeam.shortName, event.awayTeam.name, event.awayTeam.shortName, event.league, event.broadcasts.join(' ')].join(' '));
+ return tokens.every((token) => words.some((word) => word === token || word.startsWith(token)));
+ }
+ static async attachStreams(events: SportsEvent[]): Promise<SportsEvent[]> {
+ const catalog = await IptvCatalog.load();
+ const pool = [...catalog.SPORTS.map((entry) => ({ entry, sports: true })),...catalog.TV.map((entry) => ({ entry, sports: false }))];
+ const index = pool.map(({ entry, sports }) => {
+ const text = normalizeText(`${entry.title} ${entry.group || ''}`);
+ const network = matchOfficialNetwork(entry.title) || matchOfficialNetwork(entry.group || '');
+ return { entry, text, network: network?.id || '', sports: sports || /sport/.test(text), https: entry.url.startsWith('https') };
+ });
+ const leagueTokensFor = (league: string) => tokenize(league).filter((token) => token.length > 1 && !GENERIC_WORDS.has(token));
+ const enriched = events.map((event) => {
+ const brands = Array.from(new Set(event.broadcasts.map(brandOf).filter(Boolean)));
+  const preferredNetworks = new Set(event.broadcasts.map((name) => matchOfficialNetwork(name)?.id).filter(Boolean) as string[]);
+  const leagueTokens = leagueTokensFor(event.league);
+  const broadcastNames = event.broadcasts.map((name) => normalizeText(name)).filter(Boolean);
+  const broadcastNumbers = event.broadcasts.map(channelNumber).filter(Boolean);
+  let scored = index.map(({ entry, text, network, sports, https }) => {
+  const entryTitle = normalizeText(ScrapeEngine.cleanTitle(entry.title));
+  let score = 0;
+  if (network && preferredNetworks.has(network)) score += 100;
+  if (entryTitle && broadcastNames.includes(entryTitle)) score += 200;
+  if (sports && brands.some((brand) => text.includes(brand))) score += 40;
+  if (sports && broadcastNames.some((name) => text.includes(name))) score += 30;
+  if (sports && leagueTokens.some((token) => text.includes(token))) score += 10;
+  if (sports) {
+   const entryNumber = channelNumber(entry.title);
+   if (broadcastNumbers.length && entryNumber && !broadcastNumbers.includes(entryNumber)) score -= 80;
+   else if (broadcastNumbers.length && !entryNumber) score -= 25;
+  }
+  if (score > 0 && https) score += 2;
+  if (score > 0 && entry.logo) score += 1;
+  return { entry, score };
+ }).filter((item) => item.score > 0).sort((a, b) => b.score - a.score);
+  for (const { entry } of scored.slice(0, 24)) enqueueStreamProbe(entry.url);
+  // Resilience: never drop a stream just because the background probe has not
+  // finished yet — only drop confirmed-dead ones. The player's fallback chain
+  // and the dead-stream cache handle the rest, so every event always shows servers.
+  scored = scored.filter(({ entry }) => !isStreamDead(entry.url));
+ let mode: SportsEvent['streamMatch'] = 'none';
+ const bestScore = scored[0]?.score || 0;
+  if (!scored.length) {
+   mode = 'suggested';
+   const suggestions = index.filter((item) => item.sports).slice(0, 12);
+   for (const { entry } of suggestions) enqueueStreamProbe(entry.url);
+   scored.push(...suggestions.filter((item) => !isStreamDead(item.entry.url)).map(({ entry }) => ({ entry, score: 0 })));
+  } else if (bestScore >= 100) { mode = 'broadcaster'; } else if (bestScore >= 10) { mode = 'league'; } else { mode = 'suggested'; }
+  const streams: SportsStream[] = [];
+  const seen = new Set<string>();
+  for (const { entry } of scored) {
+   if (seen.has(entry.url)) continue; seen.add(entry.url);
+   const channelTitle = ScrapeEngine.cleanTitle(entry.title);
+   streams.push({ id: `${event.id}-stream-${streams.length}`, title: channelTitle, thumbnailUrl: entry.logo || '', streamManifestUrl: entry.url, userAgent: entry.userAgent || '', referer: entry.referer || '', server: matchOfficialNetwork(channelTitle)?.name || 'IPTV' });
+   if (streams.length >= 16) break;
+  }
+  streams.sort((a, b) => Number(isStreamDead(a.streamManifestUrl)) - Number(isStreamDead(b.streamManifestUrl)));
+  return {...event, streams, streamMatch: streams.length ? mode: 'none' };
+ });
+ await mergeEpicServers(enriched);
+ return enriched;
+ }
+}
+
+// --- AGGREGATION ---
+interface StreamProvider {
+ id: string;
+ fetch(): Promise<LiveSection[]>;
+}
+
+class IptvCatalogProvider implements StreamProvider {
+ constructor(public id: string, private category: CatalogCategory, private limit: number) {}
+
+ async fetch(): Promise<LiveSection[]> {
+  const catalog = await IptvCatalog.load();
+  const entries = catalog[this.category] || [];
+  return entries.slice(0, this.limit).map((entry, index) => ({
+   id: `${this.id}-${index}`,
+   category: this.category,
+   title: ScrapeEngine.cleanTitle(entry.title),
+   description: `${entry.group || this.category} • Live`,
+   thumbnailUrl: entry.logo || '',
+   streamManifestUrl: entry.url,
+   isLive: true,
+   country: entry.country || '',
+   countryName: countryName(entry.country || ''),
+   userAgent: entry.userAgent || '',
+   referer: entry.referer || ''
+  }));
+ }
+}
+
+ async function getAllLiveSections(): Promise<LiveSection[]> {
+  const cacheKey = `live_sections_v6_categories_${STREAMS_PER_CATEGORY}`;
+  const cached = await cacheGet(cacheKey);
+  if (cached) { try { return visibleLiveSections(JSON.parse(cached) as LiveSection[]); } catch (e) { console.warn(`Invalid cached payload, rebuilding: ${e}`); } }
+  const providers: StreamProvider[] = [
+  new IptvCatalogProvider('tv', 'TV', STREAMS_PER_CATEGORY),
+  new IptvCatalogProvider('sports', 'SPORTS', STREAMS_PER_CATEGORY),
+  new IptvCatalogProvider('music', 'MUSIC', STREAMS_PER_CATEGORY),
+  new IptvCatalogProvider('movies', 'MOVIES', 60),
+  new IptvCatalogProvider('series', 'SERIES', 60),
+  new IptvCatalogProvider('kids', 'KIDS', 40),
+  new IptvCatalogProvider('news', 'NEWS', 60),
+  new IptvCatalogProvider('docs', 'DOCS', 40)
+  ];
+ const results = await Promise.allSettled(providers.map((provider) => { console.log(`Fetching from ${provider.id}...`); return provider.fetch(); }));
+ const sections: LiveSection[] = [];
+ results.forEach((result, index) => {
+ if (result.status === 'fulfilled') { sections.push(...result.value); } else { console.error(`Provider ${providers[index].id} failed: ${result.reason}`); }
+ });
+ await cacheSet(cacheKey, JSON.stringify(sections), SECTION_CACHE_TTL);
+ return visibleLiveSections(sections);
+}
+
+// --- TCP SOCKET ENGINE (NEW) ---
+class TcpSocketEngine {
+ private static tcpServer: net.Server | null = null;
+ private static clients: Set<net.Socket> = new Set();
+
+ static async start(): Promise<void> {
+ if (this.tcpServer) return;
+
+ this.tcpServer = net.createServer((socket) => {
+ console.log('[TCP] New client connected');
+ this.clients.add(socket);
+
+ socket.on('data', (chunk) => {
+ try {
+ const msg = chunk.toString().trim();
+ if (msg === 'GET SPORTS') {
+ this.broadcastSports();
+ } else if (msg === 'GET LIVE') {
+ this.broadcastLive();
+ } else {
+ socket.write(JSON.stringify({ status: 'ready', commands: ['GET LIVE', 'GET SPORTS'] }));
+ }
+ } catch (e) {
+ console.error('[TCP] Data parse error', e);
+ }
+ });
+
+ socket.on('error', (err) => {
+ console.error('[TCP] Client error:', err);
+ });
+ socket.on('end', () => {
+ console.log('[TCP] Client disconnected');
+ this.clients.delete(socket);
+ });
+ });
+
+ this.tcpServer.listen(TCP_PORT, '0.0.0.0', () => {
+ console.log(`[TCP] StreamHunt TCP Engine listening on port ${TCP_PORT}`);
+ });
+ }
+
+ private static async broadcastLive(): Promise<void> {
+ try {
+ const sections = await getAllLiveSections();
+ const payload = JSON.stringify({ type: 'live-sections', data: sections });
+ for (const client of this.clients) {
+ client.write(`${payload}\n`);
+ }
+ } catch (e) {
+ console.error('[TCP] Broadcast failed:', e);
+ }
+ }
+
+ private static async broadcastSports(): Promise<void> {
+ try {
+ const events = await SportsFinder.getEvents();
+ const payload = JSON.stringify({ type: 'sports-events', data: events });
+ for (const client of this.clients) {
+ client.write(`${payload}\n`);
+ }
+ }
+ catch (e) {
+ console.error('[TCP] Broadcast failed:', e);
+ }
+ }
+}
+
+// --- PROXY ATTEMPT UTILS ---
+const PROXY_USER_AGENTS = [
+ 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+ 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15',
+ 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Mobile/15E148 Safari/604.1',
+ 'VLC/3.0.20 LibVLC/3.0.20',
+  'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36'
+];
+
+// --- DEAD STREAM CACHE ---
+// Only permanent upstream failures (404/410/451) are cached, so UA-gated streams
+// that merely returned 403 are still retried normally on the next request.
+const DEAD_STREAM_TTL_MS = Number(process.env.DEAD_STREAM_TTL_MS || 5 * 60 * 1000);
+interface DeadStreamState { at: number; status: number; reason: string; }
+const deadStreams = new Map<string, DeadStreamState>();
+const verifiedStreams = new Map<string, number>();
+const streamProbeQueue: string[] = [];
+const queuedStreamProbes = new Set<string>();
+const STREAM_PROBE_CONCURRENCY = Number(process.env.STREAM_PROBE_CONCURRENCY || 6);
+const STREAM_PROBE_TIMEOUT_MS = Number(process.env.STREAM_PROBE_TIMEOUT_MS || 7000);
+let activeStreamProbes = 0;
+function shouldCacheDead(status: number): boolean { return status === 404 || status === 410 || status === 451; }
+function markStreamDead(url: string, status: number, reason: string): void {
+ if (!shouldCacheDead(status)) return;
+ verifiedStreams.delete(url);
+ if (deadStreams.size > 2000) {
+  const now = Date.now();
+  for (const [key, value] of deadStreams) if (now - value.at > DEAD_STREAM_TTL_MS) deadStreams.delete(key);
+  if (deadStreams.size > 4000) deadStreams.clear();
+ }
+ deadStreams.set(url, { at: Date.now(), status, reason });
+}
+function markStreamAlive(url: string): void { if (deadStreams.delete(url)) console.log(`[Health] Stream recovered: ${url}`); }
+function markStreamVerified(url: string): void {
+ markStreamAlive(url);
+ if (verifiedStreams.size > 10000) {
+  const cutoff = Date.now() - DEAD_STREAM_TTL_MS;
+  for (const [key, at] of verifiedStreams) if (at < cutoff) verifiedStreams.delete(key);
+ }
+ verifiedStreams.set(url, Date.now());
+}
+function deadStreamState(url: string): DeadStreamState | null {
+ const state = deadStreams.get(url);
+ if (!state) return null;
+ if (Date.now() - state.at > DEAD_STREAM_TTL_MS) { deadStreams.delete(url); return null; }
+ return state;
+}
+function isStreamDead(url: string): boolean { return Boolean(deadStreamState(url)); }
+function isStreamVerified(url: string): boolean {
+ const checkedAt = verifiedStreams.get(url);
+ if (!checkedAt) return false;
+ if (Date.now() - checkedAt > DEAD_STREAM_TTL_MS) { verifiedStreams.delete(url); return false; }
+ return !isStreamDead(url);
+}
+
+async function probeStream(url: string): Promise<void> {
+ try {
+  const response = await fetch(url, {
+   method: 'GET',
+   headers: {
+    'user-agent': 'Mozilla/5.0 (compatible; StreamHuntHealth/1.0)',
+    accept: 'application/vnd.apple.mpegurl, application/x-mpegURL, */*',
+    range: 'bytes=0-2047'
+   },
+   signal: AbortSignal.timeout(STREAM_PROBE_TIMEOUT_MS)
+  });
+  if (shouldCacheDead(response.status)) {
+   markStreamDead(url, response.status, 'background-probe');
+   await response.body?.cancel().catch(() => undefined);
+   return;
+  }
+  if (!response.ok) {
+   await response.body?.cancel().catch(() => undefined);
+   return;
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const { value } = await reader.read();
+  await reader.cancel().catch(() => undefined);
+  const sample = new TextDecoder().decode(value || new Uint8Array()).replace(/^\uFEFF/, '').trimStart();
+  const contentType = response.headers.get('content-type') || '';
+  if (sample.startsWith('#EXTM3U') || /mpegurl|m3u8/i.test(contentType)) markStreamVerified(url);
+ } catch {
+  // Timeouts and transient network failures stay unverified and are retried later.
+ }
+}
+
+function enqueueStreamProbe(url: string): void {
+ if (!/^https?:\/\//i.test(url) || isStreamDead(url) || isStreamVerified(url) || queuedStreamProbes.has(url)) return;
+ queuedStreamProbes.add(url);
+ streamProbeQueue.push(url);
+ drainStreamProbeQueue();
+}
+
+function drainStreamProbeQueue(): void {
+ while (activeStreamProbes < STREAM_PROBE_CONCURRENCY && streamProbeQueue.length) {
+  const url = streamProbeQueue.shift()!;
+  activeStreamProbes++;
+  void probeStream(url).finally(() => {
+   activeStreamProbes--;
+   queuedStreamProbes.delete(url);
+   drainStreamProbeQueue();
+  });
+ }
+}
+
+async function scanCatalogInBackground(): Promise<void> {
+ const catalog = await IptvCatalog.load();
+ const candidates = [
+  ...catalog.TV.slice(0, STREAMS_PER_CATEGORY),
+  ...catalog.SPORTS.slice(0, STREAMS_PER_CATEGORY),
+  ...catalog.MUSIC.slice(0, STREAMS_PER_CATEGORY)
+ ];
+ for (const entry of candidates) enqueueStreamProbe(entry.url);
+}
+
+function visibleLiveSections(sections: LiveSection[]): LiveSection[] {
+ for (const section of sections) enqueueStreamProbe(section.streamManifestUrl);
+ return sections.filter((section) => isStreamVerified(section.streamManifestUrl));
+}
+
+function proxyHeaders(attempt: ProxyAttempt, range?: string): Record<string, string> {
+ const headers: Record<string, string> = { 
+ 'user-agent': attempt.userAgent, 
+ 'accept': '*/*', 
+ 'accept-language': 'en-US,en;q=0.9',
+ 'cache-control': 'no-cache'
+ };
+ if (attempt.referer) { headers.referer = attempt.referer; try { headers.origin = new URL(attempt.referer).origin; } catch {} }
+ if (range) headers.range = range;
+ return headers;
+}
+
+interface BufferFetchResult { status: number; headers: http.IncomingHttpHeaders; body: Buffer; finalUrl: string; }
+function requestBuffer(url: string, headers: Record<string, string>, redirects = 5): Promise<BufferFetchResult> {
+ return new Promise((resolve, reject) => {
+ let target: URL;
+ try { target = new URL(url); } catch { reject(new Error('Invalid proxy target')); return; }
+ const lib = target.protocol === 'https:' ? https: http;
+ const request = lib.request(target, { method: 'GET', headers, rejectUnauthorized: false, timeout: 25000 }, (response) => {
+ const status = response.statusCode || 0;
+ const location = response.headers.location;
+ if (status >= 300 && status < 400 && location && redirects > 0) { response.resume(); requestBuffer(new URL(location, target).toString(), headers, redirects - 1).then(resolve).catch(reject); return; }
+ const chunks: Buffer[] = [];
+ let size = 0;
+ response.on('data', (chunk: Buffer) => { size += chunk.length; if (size <= MAX_PROXY_BYTES) chunks.push(chunk); });
+ response.on('end', () => { resolve({ status, headers: response.headers, body: Buffer.concat(chunks), finalUrl: target.toString() }); });
+ response.on('error', reject);
+ });
+ request.on('timeout', () => request.destroy(new Error('Upstream timeout')));
+ request.on('error', reject);
+ request.end();
+ });
+}
+
+interface ProxyAttempt { referer: string; userAgent: string; }
+function proxyAttempts(target: URL, ref: string, userAgent: string): ProxyAttempt[] {
+ const preferred = userAgent || PROXY_USER_AGENTS[0];
+ const list: ProxyAttempt[] = [{ referer: ref || `${target.origin}/`, userAgent: preferred }, { referer: 'https://iptv-org.github.io/', userAgent: PROXY_USER_AGENTS[1] }, { referer: '', userAgent: PROXY_USER_AGENTS[1] }, { referer: `${target.origin}/`, userAgent: PROXY_USER_AGENTS[2] }, { referer: '', userAgent: PROXY_USER_AGENTS[3] }];
+ if (ref && ref !== `${target.origin}/`) { list.push({ referer: ref, userAgent: PROXY_USER_AGENTS[1] }); }
+ if (userAgent && userAgent !== PROXY_USER_AGENTS[1]) { list.push({ referer: '', userAgent }); }
+ const seen = new Set<string>();
+ return list.filter((attempt) => { const key = `${attempt.referer}\n${attempt.userAgent}`; if (seen.has(key)) return false; seen.add(key); return true; }).slice(0, 6);
+}
+
+async function fetchInsecure(target: URL, ref: string, userAgent: string, range?: string): Promise<BufferFetchResult | null> {
+ const candidates = proxyAttempts(target, ref, userAgent).map((attempt) => ({ attempt, url: target.toString() }));
+ const alternate = new URL(target.toString());
+ alternate.protocol = target.protocol === 'https:' ? 'http:': 'https:';
+ candidates.push({ attempt: proxyAttempts(target, ref, userAgent)[0], url: alternate.toString() });
+ for (const { attempt, url } of candidates) {
+ try {
+ const result = await requestBuffer(url, proxyHeaders(attempt, range));
+ if (result.status >= 200 && result.status < 400) return result;
+ } catch (error) { console.log(`Insecure proxy attempt failed for ${url}: ${error}`); }
+ }
+ return null;
+}
+
+// --- HLS PLAYLIST REWRITER ---
+const HLS_URI_ATTRIBUTE = /(URI=")([^"]*)(")/g;
+function proxifyHlsUri(uri: string, baseUrl: string, userAgent?: string, referer?: string): string {
+ const value = (uri || '').trim();
+ if (!value) return uri;
+ if (/^(data|blob|about):/i.test(value)) return uri;
+ if (value.startsWith('/api/v1/proxy?')) return uri;
+ try {
+  const absolute = new URL(value, baseUrl).toString();
+  const params = new URLSearchParams({ url: absolute, ref: referer || baseUrl });
+  if (userAgent) params.set('ua', userAgent);
+  return `/api/v1/proxy?${params.toString()}`;
+ } catch { return uri; }
+}
+function rewriteHlsPlaylist(content: string, baseUrl: string, userAgent?: string, referer?: string): string {
+ const lines = content.split(/\r?\n/);
+ const rewritten = lines.map((line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return line;
+  if (trimmed.startsWith('#')) return line.replace(HLS_URI_ATTRIBUTE, (_match, prefix: string, uri: string, suffix: string) => `${prefix}${proxifyHlsUri(uri, baseUrl, userAgent, referer)}${suffix}`);
+  return proxifyHlsUri(trimmed, baseUrl, userAgent, referer);
+ });
+ return rewritten.join('\n');
+}
+
+// --- FASTIFY SERVER ---
+const fastify: FastifyInstance = Fastify({ logger: true });
+fastify.register(fastifyStatic, { root: FRONTEND_DIR, prefix: '/' });
+
+// 1. Countries
+fastify.get('/api/v1/countries', async (_request, reply) => {
+ try {
+ const countries = await IptvCatalog.listCountries();
+ return { status: 'success', timestamp: new Date().toISOString(), count: countries.length, data: countries };
+ } catch (error) { console.error(error); reply.code(500).send({ status: 'error', message: 'Unable to load countries' }); }
+});
+
+// 2. Live Sections (Standard)
+fastify.get('/api/v1/live-sections', async (request, reply) => {
+ try {
+ const { category, limit, offset, country } = request.query as { category?: string; limit?: string; offset?: string; country?: string };
+ let sections: LiveSection[];
+ const countryKey = (country || '').trim().toLowerCase();
+ if (countryKey && countryKey !== 'all') {
+ const entries = await IptvCatalog.countryEntries(countryKey);
+ for (const entry of entries.slice(0, STREAMS_PER_CATEGORY)) enqueueStreamProbe(entry.url);
+ sections = entries.filter((entry) => isStreamVerified(entry.url)).map((entry, index) => {
+  const category = IptvCatalog.categoryFor(entry.group || '', entry.title);
+  return { id: `country-${countryKey}-${index}`, category, title: ScrapeEngine.cleanTitle(entry.title), description: `${entry.group || category} • Live`, thumbnailUrl: entry.logo || '', streamManifestUrl: entry.url, isLive: true, country: countryKey, countryName: countryName(countryKey), userAgent: entry.userAgent || '', referer: entry.referer || '' };
+  });
+ } else { sections = await getAllLiveSections(); }
+ let filtered = category ? sections.filter((section) => section.category === category.toUpperCase()): sections;
+ const start = Math.max(0, Number.parseInt(offset || '0', 10) || 0);
+ const take = Number.parseInt(limit || '', 10);
+ if (start > 0) filtered = filtered.slice(start);
+ if (Number.isFinite(take) && take > 0) filtered = filtered.slice(0, take);
+ return { status: 'success', timestamp: new Date().toISOString(), country: countryKey || 'all', count: filtered.length, total: sections.length, data: filtered };
+ } catch (error) { console.error(error); reply.code(500).send({ status: 'error', message: 'Internal Server Error' }); }
+});
+
+// 3. Sports Events
+fastify.get('/api/v1/sports/events', async (request, reply) => {
+ try {
+ const { q, sport, league, state, date, limit, network, broadcaster } = request.query as { q?: string; sport?: string; league?: string; state?: 'live' | 'upcoming' | 'finished' | 'all'; date?: string; limit?: string; network?: string; broadcaster?: string };
+ let events = await SportsFinder.getEvents(date);
+ if (sport) { const value = sport.toLowerCase(); events = events.filter((event) => event.sport.toLowerCase() === value || event.leagueSlug.toLowerCase().includes(value)); }
+ if (league) { const value = league.toLowerCase(); events = events.filter((event) => event.leagueSlug.toLowerCase() === value || event.league.toLowerCase().includes(value)); }
+ if (q) { events = events.filter((event) => SportsFinder.matchesQuery(event, q)); }
+ if (state && state !== 'all') { const wanted = state === 'live' ? 'in': state === 'upcoming' ? 'pre': 'post'; events = events.filter((event) => event.state === wanted); } else if (!state) { events = events.filter((event) => event.state !== 'post'); }
+ events = await SportsFinder.attachStreams(events);
+ const networkKey = (network || broadcaster || '').trim().toLowerCase();
+ if (networkKey && networkKey !== 'all') {
+ events = events.filter((event) => {
+ if (event.broadcasts.some((name) => { const match = matchOfficialNetwork(name); return (match && (match.id === networkKey || match.name.toLowerCase().includes(networkKey))) || name.toLowerCase().includes(networkKey); })) return true;
+ return event.streams.some((stream) => { const match = matchOfficialNetwork(stream.title); return Boolean(match && (match.id === networkKey || match.name.toLowerCase().includes(networkKey))); });
+ });
+ }
+ const take = Number.parseInt(limit || '', 10);
+ if (Number.isFinite(take) && take > 0) events = events.slice(0, take);
+ return { status: 'success', timestamp: new Date().toISOString(), count: events.length, data: events };
+ } catch (error) { console.error(error); reply.code(500).send({ status: 'error', message: 'Unable to load sports events' }); }
+});
+
+// 4. Official Sports Channels
+fastify.get('/api/v1/sports/channels', async (request, reply) => {
+ try {
+ const { network, limit } = request.query as { network?: string; limit?: string };
+ const catalog = await IptvCatalog.load();
+   let networks = collectOfficialSports(catalog.SPORTS).map((group) => ({
+   ...group,
+   channels: group.channels.filter((channel) => {
+    enqueueStreamProbe(channel.streamManifestUrl);
+    return !isStreamDead(channel.streamManifestUrl);
+   })
+  })).filter((group) => group.channels.length > 0);
+ if (network) { const value = network.toLowerCase(); networks = networks.filter((group) => group.id === value || group.name.toLowerCase().includes(value)); }
+ const take = Number.parseInt(limit || '', 10);
+ if (Number.isFinite(take) && take > 0) { networks = networks.map((group) => ({...group, channels: group.channels.slice(0, take) })); }
+ return { status: 'success', timestamp: new Date().toISOString(), count: networks.reduce((total, group) => total + group.channels.length, 0), networks: networks.map((group) => ({ id: group.id, name: group.name, count: group.channels.length })), data: networks };
+ } catch (error) { console.error(error); reply.code(500).send({ status: 'error', message: 'Unable to load official sports channels' }); }
+});
+
+// 5. STREAM PROXY (ENHANCED WITH SMART RESOLVER)
+fastify.options('/api/v1/proxy', async (_request, reply) => {
+ reply.header('access-control-allow-origin', '*').header('access-control-allow-methods', 'GET,HEAD,OPTIONS').header('access-control-allow-headers', 'range,content-type,accept').code(204).send();
+});
+fastify.get('/api/v1/proxy', async (request, reply) => {
+ const { url, ref, ua } = request.query as { url?: string; ref?: string; ua?: string };
+ if (!url) return reply.code(400).send({ status: 'error', message: 'Missing url parameter' });
+ let target: URL;
+ try { target = new URL(url); } catch { return reply.code(400).send({ status: 'error', message: 'Invalid url parameter' }); }
+ if (target.protocol !== 'http:' && target.protocol !== 'https:') return reply.code(400).send({ status: 'error', message: 'Unsupported protocol' });
+
+ const cachedDead = deadStreamState(url);
+ if (cachedDead) {
+  reply.header('access-control-allow-origin', '*').header('cache-control', 'no-cache').header('x-stream-health', 'dead');
+  return reply.code(cachedDead.status).send({ status: 'error', message: 'Source unavailable (cached)', cached: true, upstreamStatus: cachedDead.status });
+ }
+
+ const range = request.headers.range;
+ 
+ // 1. ATTEMPT SMART RESOLVER (The Bypass)
+ if (url.includes('espn.com') || url.includes('skysports.com') || url.includes('dazn.com') || url.includes('paramountplus.com') || url.includes('peacocktv.com') || url.includes('sky.com') || url.includes('foxsports.com') || url.includes('beinsports.com') || url.includes('tnt.com') || url.includes('cbs.com') || url.includes('nbcsports.com')) {
+ try {
+ const sourceUrl = ref || '';
+ const result = await SmartStreamResolver.resolveStream(url, sourceUrl);
+ if (result.status >= 200 && result.status < 300) {
+ markStreamVerified(url);
+ const contentType = String(result.headers['content-type'] || '');
+ const finalUrl = result.finalUrl;
+ const head = result.body.toString('utf8', 0, 16).replace(/^\uFEFF/, '');
+ const isPlaylist = /mpegurl|m3u8/i.test(contentType) || /\.m3u8(\?|$)/i.test(url) || /\.m3u8(\?|$)/i.test(finalUrl) || head.startsWith('#EXTM3U');
+ 
+ reply.header('access-control-allow-origin', '*').header('cache-control', 'no-cache');
+ 
+ if (isPlaylist) { 
+ reply.header('content-type', 'application/vnd.apple.mpegurl'); 
+ return reply.send(rewriteHlsPlaylist(result.body.toString('utf8'), finalUrl, ua, ref || finalUrl)); 
+ }
+ 
+ for (const header of ['content-range', 'accept-ranges', 'etag', 'last-modified']) { 
+ const value = result.headers[header]; 
+ if (typeof value === 'string') reply.header(header, value); 
+ }
+ 
+ reply.header('content-type', contentType || 'application/octet-stream');
+ if (result.status === 206) reply.code(206);
+ return reply.send(result.body);
+ }
+ } catch (error) { console.log(`Smart resolver failed: ${error}`); }
+ }
+ 
+ // 2. STANDARD PROXY (Fallback)
+ const attempts = proxyAttempts(target, ref || '', ua || '');
+ let response: Response | null = null;
+ let lastStatus = 502;
+ for (const attempt of attempts) {
+ try {
+ const fetched = await fetch(target, { redirect: 'follow', signal: AbortSignal.timeout(25000), headers: proxyHeaders(attempt, range) });
+ if (fetched.ok) { response = fetched; break; }
+ lastStatus = fetched.status;
+ if (fetched.status === 404 || fetched.status === 410) break;
+ } catch (error) { console.log(`Proxy attempt failed: ${error}`); }
+ }
+ if (!response) {
+ const fallback = await fetchInsecure(target, ref || '', ua || '', range);
+ if (fallback) {
+ try {
+ markStreamVerified(url);
+ const contentType = String(fallback.headers['content-type'] || '');
+ const finalUrl = fallback.finalUrl;
+ const head = fallback.body.toString('utf8', 0, 16).replace(/^\uFEFF/, '');
+ const isPlaylist = /mpegurl|m3u8/i.test(contentType) || /\.m3u8(\?|$)/i.test(url) || /\.m3u8(\?|$)/i.test(finalUrl) || head.startsWith('#EXTM3U');
+ reply.header('access-control-allow-origin', '*').header('cache-control', 'no-cache');
+ if (isPlaylist) { reply.header('content-type', 'application/vnd.apple.mpegurl'); return reply.send(rewriteHlsPlaylist(fallback.body.toString('utf8'), finalUrl, ua, ref || finalUrl)); }
+ for (const header of ['content-range', 'accept-ranges', 'etag', 'last-modified']) { const value = fallback.headers[header]; if (typeof value === 'string') reply.header(header, value); }
+ reply.header('content-type', contentType || 'application/octet-stream');
+ if (fallback.status === 206) reply.code(206);
+ return reply.send(fallback.body);
+  } catch (error) { console.log(`Fallback proxy failed: ${error}`); }
+  }
+  markStreamDead(url, lastStatus, 'upstream');
+  return reply.code(lastStatus >= 400 && lastStatus < 600 ? lastStatus: 502).send({ status: 'error', message: shouldCacheDead(lastStatus) ? 'Source unavailable (cached for retry window)' : 'Upstream fetch failed', cached: shouldCacheDead(lastStatus) });
+  }
+ try {
+ markStreamVerified(url);
+ const contentType = response.headers.get('content-type') || '';
+ const finalUrl = response.url || target.toString();
+ const looksPlaylist = /mpegurl|m3u8/i.test(contentType) || /\.m3u8(\?|$)/i.test(url) || /\.m3u8(\?|$)/i.test(finalUrl);
+ reply.header('access-control-allow-origin', '*').header('access-control-expose-headers', 'content-length,content-range,accept-ranges').header('cache-control', 'no-cache');
+ if (looksPlaylist || /^text\//i.test(contentType)) {
+ const buffer = Buffer.from(await response.arrayBuffer());
+ const head = buffer.toString('utf8', 0, 16).replace(/^\uFEFF/, '');
+ if (looksPlaylist || head.startsWith('#EXTM3U')) { reply.header('content-type', 'application/vnd.apple.mpegurl'); return reply.send(rewriteHlsPlaylist(buffer.toString('utf8'), finalUrl, ua, ref || finalUrl)); }
+ reply.header('content-type', contentType || 'application/octet-stream');
+ return reply.send(buffer);
+ }
+ const passthroughHeaders = ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified'];
+ for (const header of passthroughHeaders) { const value = response.headers.get(header); if (value) reply.header(header, value); }
+ reply.header('content-type', contentType || 'application/octet-stream');
+ if (response.status === 206) reply.code(206);
+ if (!response.body) { return reply.send(Buffer.from(await response.arrayBuffer())); }
+ return reply.send(Readable.fromWeb(response.body as any));
+ } catch (error) { console.log(`Proxy failed: ${error}`); return reply.code(502).send({ status: 'error', message: 'Upstream fetch failed' }); }
+ });
+
+// 5b. STREAM HEALTH (inspect / clear the dead-stream cache)
+fastify.get('/api/v1/stream-health', async () => {
+ const now = Date.now();
+ const dead = [...deadStreams.entries()]
+  .filter(([, state]) => now - state.at <= DEAD_STREAM_TTL_MS)
+  .map(([, state]) => ({ upstreamStatus: state.status, ageSeconds: Math.round((now - state.at) / 1000), expiresInSeconds: Math.max(0, Math.round((DEAD_STREAM_TTL_MS - (now - state.at)) / 1000)) }));
+ return { status: 'success', timestamp: new Date().toISOString(), ttlSeconds: Math.round(DEAD_STREAM_TTL_MS / 1000), count: dead.length, checking: queuedStreamProbes.size, verified: [...verifiedStreams.keys()].filter(isStreamVerified).length, dead };
+});
+fastify.delete('/api/v1/stream-health', async () => {
+ const cleared = deadStreams.size;
+ deadStreams.clear();
+ return { status: 'success', cleared };
+});
+
+// 6. BRUTAL FORCE ENDPOINT (Enhanced)
+fastify.get('/api/v1/brutal-scan', async (request, reply) => {
+ try {
+ const { category, limit } = request.query as { category?: string; limit?: string };
+ console.log('[BRUTAL] Starting brute force scan...');
+ const catalog = await IptvCatalog.load();
+ const allEntries = [...catalog.SPORTS,...catalog.TV];
+ const targetEntries = category
+ ? allEntries.filter((entry) => {
+ const group = (entry.group || '').toLowerCase();
+ if (category === 'SPORTS') return group.includes('sport');
+ if (category === 'MUSIC') return group.includes('music');
+ return true;
+ })
+: allEntries;
+
+ const take = Number.parseInt(limit || '', 10);
+ const slices = targetEntries.slice(0, take);
+
+ const results: LiveSection[] = [];
+
+ for (let i = 0; i < slices.length; i++) {
+ const entry = slices[i];
+ try {
+ const extraStreams = await BrutalScraper.scrapeBrutal(entry.url);
+ const shadowStreams = await ShadowNetwork.fetchShadowData(entry.url);
+
+ if (extraStreams.length > 0 || shadowStreams.length > 0) {
+ shadowStreams.forEach((stream) => {
+ results.push({
+ id: `shadow-${Date.now()}-${i}-${Math.random().toString(36).substr(2, 9)}`,
+ category: 'TV' as const,
+ title: `${ScrapeEngine.cleanTitle(entry.title)} [Shadow Mirror]`,
+ description: `Shadow Network Find: ${stream.title}`,
+ thumbnailUrl: entry.logo || '',
+ streamManifestUrl: stream.url,
+ isLive: true,
+ country: entry.country || '',
+ countryName: countryName(entry.country || ''),
+ userAgent: stream.userAgent || '',
+ referer: stream.referer || ''
+ });
+ });
+ extraStreams.forEach((stream) => {
+ results.push({
+ id: `brutal-${Date.now()}-${i}-${extraStreams.indexOf(stream)}`,
+ category: 'TV' as const,
+ title: `${ScrapeEngine.cleanTitle(entry.title)} [Scraped]`,
+ description: `Brute Force Find: ${stream.title}`,
+ thumbnailUrl: entry.logo || '',
+ streamManifestUrl: stream.url,
+ isLive: true,
+ country: entry.country || '',
+ countryName: countryName(entry.country || ''),
+ userAgent: stream.userAgent || '',
+ referer: stream.referer || ''
+ });
+ });
+ }
+
+ if (!results.some(r => r.streamManifestUrl === entry.url)) {
+ results.push({
+ id: `original-${i}`,
+ category: category === 'SPORTS' ? 'SPORTS': 'TV',
+ title: ScrapeEngine.cleanTitle(entry.title),
+ description: `${entry.group || category} • Live`,
+ thumbnailUrl: entry.logo || '',
+ streamManifestUrl: entry.url,
+ isLive: true,
+ country: entry.country || '',
+ countryName: countryName(entry.country || ''),
+ userAgent: entry.userAgent || '',
+ referer: entry.referer || ''
+ });
+ }
+
+ } catch (error) {
+ console.warn(`Failed to process ${entry.url}: ${error}`);
+ if (!results.some(r => r.streamManifestUrl === entry.url)) {
+ results.push({
+ id: `fallback-${i}`,
+ category: category === 'SPORTS' ? 'SPORTS': 'TV',
+ title: ScrapeEngine.cleanTitle(entry.title),
+ description: `${entry.group || category} • Live`,
+ thumbnailUrl: entry.logo || '',
+ streamManifestUrl: entry.url,
+ isLive: true,
+ country: entry.country || '',
+ countryName: countryName(entry.country || ''),
+ userAgent: entry.userAgent || '',
+ referer: entry.referer || ''
+ });
+ }
+ }
+ }
+
+ console.log(`[BRUTAL] Scan complete. Found ${results.length} sections.`);
+ const visibleResults = visibleLiveSections(results);
+ return { status: 'success', timestamp: new Date().toISOString(), count: visibleResults.length, data: visibleResults };
+ } catch (error) {
+ console.error(error);
+ reply.code(500).send({ status: 'error', message: 'Brute force scan failed' });
+ }
+});
+
+// 7. EPICSPORT DEEP-LINK ENDPOINT (Jtoken bypass + mirror network)
+const describeEpic = (entry: PlaylistEntry): string => {
+ let kind = 'Embed';
+ try {
+ const host = new URL(entry.url).hostname;
+ if (/\.m3u8(\?|$)/i.test(entry.url)) kind = 'HLS';
+ else if (/\.mpd(\?|$)/i.test(entry.url)) kind = 'DASH';
+ else if (/\.mp4(\?|$)/i.test(entry.url)) kind = 'MP4';
+ return `EpicSport • ${kind} • ${host}${entry.clearkey ? ' • ClearKey ready' : ''}`;
+ } catch { return 'EpicSport • Stream'; }
+};
+fastify.get('/api/v1/epic-scan', async (request, reply) => {
+ try {
+ const { limit, refresh } = request.query as { limit?: string; refresh?: string };
+ const maxMatches = Math.max(1, Math.min(40, Number.parseInt(limit || '12', 10) || 12));
+ const cacheKey = `epic:scan:${maxMatches}`;
+ if (!refresh) {
+ const cached = await cacheGet(cacheKey);
+ if (cached) {
+ try {
+ const data = JSON.parse(cached) as PlaylistEntry[];
+ if (Array.isArray(data) && data.length > 0) {
+ return { status: 'success', source: 'cache', timestamp: new Date().toISOString(), count: data.length, data: data.map((entry, index) => ({
+ id: `epic-${index}`,
+ category: 'SPORTS' as const,
+ title: entry.title || 'EpicSport Live',
+ description: describeEpic(entry),
+ thumbnailUrl: entry.logo || '',
+ streamManifestUrl: `/api/v1/proxy?url=${encodeURIComponent(entry.url)}&ref=${encodeURIComponent(entry.referer || 'https://epicsport.live/')}&ua=${encodeURIComponent(entry.userAgent || '')}`,
+ isLive: true,
+ country: entry.country || '',
+ countryName: countryName(entry.country || ''),
+ userAgent: entry.userAgent || '',
+ referer: entry.referer || ''
+ })) };
+ }
+ } catch {}
+ }
+ }
+ const entries = await EpicSportScraper.scrape(maxMatches);
+ if (entries.length > 0) await cacheSet(cacheKey, JSON.stringify(entries), 600);
+ return { status: 'success', source: 'live', timestamp: new Date().toISOString(), count: entries.length, data: entries.map((entry, index) => ({
+ id: `epic-${index}`,
+ category: 'SPORTS' as const,
+ title: entry.title || 'EpicSport Live',
+ description: describeEpic(entry),
+ thumbnailUrl: entry.logo || '',
+ streamManifestUrl: `/api/v1/proxy?url=${encodeURIComponent(entry.url)}&ref=${encodeURIComponent(entry.referer || 'https://epicsport.live/')}&ua=${encodeURIComponent(entry.userAgent || '')}`,
+ isLive: true,
+ country: entry.country || '',
+ countryName: countryName(entry.country || ''),
+ userAgent: entry.userAgent || '',
+ referer: entry.referer || ''
+ })) };
+ } catch (error) {
+ console.error(error);
+ reply.code(500).send({ status: 'error', message: 'EpicSport scan failed' });
+ }
+});
+
+// 7b. DEEP-SCAN ENDPOINT — multi-layer deobfuscation against any public page:
+//     fetches the page, runs fixpoint decoding (base64/XOR/percent/packer/etc.),
+//     returns every stream found with its decoding chain + proxy-ready URL.
+fastify.get('/api/v1/deep-scan', async (request, reply) => {
+ try {
+  const { url, limit, refresh } = request.query as { url?: string; limit?: string; refresh?: string };
+  if (!url || !/^https?:\/\//i.test(url)) return reply.code(400).send({ status: 'error', message: 'Missing or invalid url parameter' });
+  const take = Math.max(1, Math.min(300, Number.parseInt(limit || '100', 10) || 100));
+  const cacheKey = `deepscan:${url}`;
+  if (!refresh) {
+   const cached = await cacheGet(cacheKey);
+   if (cached) {
+    try {
+     const parsed = JSON.parse(cached) as HarvestedStream[];
+     if (Array.isArray(parsed) && parsed.length > 0) {
+      return { status: 'success', source: 'cache', timestamp: new Date().toISOString(), count: Math.min(parsed.length, take), url, data: parsed.slice(0, take).map((s, i) => ({ ...s, id: `deep-${i}`, proxiedUrl: `/api/v1/proxy?url=${encodeURIComponent(s.url)}&ref=${encodeURIComponent(s.referer || url)}&ua=${encodeURIComponent(s.userAgent || '')}` })) };
+     }
+    } catch {}
+   }
+  }
+  console.log(`[DEEP] Scanning ${url}`);
+  const response = await fetch(url, {
+   headers: { 'user-agent': PROXY_USER_AGENTS[0], 'accept': 'text/html,application/xhtml+xml,*/*;q=0.8', 'accept-language': 'en-US,en;q=0.9' },
+   signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+   redirect: 'follow'
+  });
+  const html = await response.text();
+  const finalUrl = response.url || url;
+  const streams = deepHarvest(html, finalUrl);
+  for (const stream of streams) if (stream.kind === 'hls') enqueueStreamProbe(stream.url);
+  if (streams.length > 0) await cacheSet(cacheKey, JSON.stringify(streams), 600);
+  console.log(`[DEEP] ${finalUrl} -> ${streams.length} stream(s)`);
+  return { status: 'success', source: 'live', timestamp: new Date().toISOString(), count: Math.min(streams.length, take), url: finalUrl, data: streams.slice(0, take).map((s, i) => ({ ...s, id: `deep-${i}`, proxiedUrl: `/api/v1/proxy?url=${encodeURIComponent(s.url)}&ref=${encodeURIComponent(s.referer || finalUrl)}&ua=${encodeURIComponent(s.userAgent || '')}` })) };
+ } catch (error) {
+  console.error(error);
+  reply.code(500).send({ status: 'error', message: 'Deep scan failed' });
+ }
+});
+
+// 8. EMPIRE ENGINE — one unified feed for the whole app:
+//    Channels (TV) + Sports (catalog + EpicSport decrypted deep-links) + Music + Live.
+//    Filters dead streams, supports search/country/category/limit. Proxy-ready URLs.
+fastify.get('/api/v1/empire', async (request, reply) => {
+ try {
+ const { category, country, q, limit, epic } = request.query as { category?: string; country?: string; q?: string; limit?: string; epic?: string };
+ const wanted = (category || 'ALL').trim().toUpperCase();
+ const countryKey = (country || '').trim().toLowerCase();
+ const take = Number.parseInt(limit || '600', 10) || 600;
+ const query = (q || '').trim().toLowerCase();
+ const epicMode = (epic || 'auto').toLowerCase(); // auto=cache, live=force rescan, off=skip
+
+ const cacheKey = `empire:${wanted}:${countryKey || 'all'}:${query || '-'}:${take}:${epicMode}`;
+ if (epicMode !== 'live') {
+ const cached = await cacheGet(cacheKey);
+ if (cached) { try { const parsed = JSON.parse(cached) as LiveSection[]; if (Array.isArray(parsed) && parsed.length) return { status: 'success', source: 'cache', timestamp: new Date().toISOString(), count: parsed.length, data: parsed }; } catch {} }
+ }
+
+  const parts: LiveSection[] = [];
+
+   // --- Catalog channels (TV / SPORTS / MUSIC / MOVIES / SERIES / KIDS / NEWS / DOCS) ---
+   const catalog = await IptvCatalog.load();
+   const CHANNEL_CATEGORIES = ['TV', 'SPORTS', 'MUSIC', 'MOVIES', 'SERIES', 'KIDS', 'NEWS', 'DOCS'];
+  const wantChannels = wanted === 'ALL' || wanted === 'LIVE' || CHANNEL_CATEGORIES.includes(wanted);
+  if (wantChannels) {
+  let entries: PlaylistEntry[] = [];
+  if (countryKey && countryKey !== 'all') {
+  entries = await IptvCatalog.countryEntries(countryKey);
+  } else if (CHANNEL_CATEGORIES.includes(wanted)) {
+  entries = catalog[wanted as CatalogCategory] || [];
+  } else {
+  entries = [...catalog.SPORTS, ...catalog.TV, ...catalog.MUSIC, ...catalog.MOVIES, ...catalog.SERIES, ...catalog.KIDS, ...catalog.NEWS, ...catalog.DOCS];
+  }
+  const epicBudget = (wanted === 'ALL' || wanted === 'SPORTS' || wanted === 'LIVE') ? 15 : 0;
+  const perCategoryCap = wanted === 'ALL' || wanted === 'LIVE' ? Math.ceil(Math.max(take - epicBudget, 0) / CHANNEL_CATEGORIES.length) : Math.max(take - epicBudget, 0);
+  const seen = new Set<string>();
+  const addedByCat: Record<string, number> = { TV: 0, SPORTS: 0, MUSIC: 0, MOVIES: 0, SERIES: 0, KIDS: 0, NEWS: 0, DOCS: 0 };
+  for (const entry of entries) {
+  const cat: LiveSection['category'] = IptvCatalog.categoryFor(entry.group || '', entry.title);
+  if (CHANNEL_CATEGORIES.includes(wanted) && cat !== wanted) continue;
+ if (addedByCat[cat] >= perCategoryCap) { if (CHANNEL_CATEGORIES.every((key) => addedByCat[key] >= perCategoryCap)) break; continue; }
+ if (!ScrapeEngine.isPlayable(entry) || seen.has(entry.url)) continue;
+ seen.add(entry.url);
+ if (query && !`${entry.title} ${entry.group}`.toLowerCase().includes(query)) continue;
+  if (isStreamDead(entry.url)) continue;
+  const sportsNetwork = cat === 'SPORTS' ? matchOfficialNetwork(entry.title) : undefined;
+  parts.push({
+  id: `empire-ch-${seen.size}`,
+  category: cat,
+  title: ScrapeEngine.cleanTitle(entry.title),
+  description: `${sportsNetwork?.name || entry.group || cat} • Live${sportsNetwork ? '' : ''}`,
+ thumbnailUrl: entry.logo || '',
+ streamManifestUrl: entry.url,
+ isLive: true,
+ country: countryKey || entry.country || '',
+ countryName: countryName(countryKey || entry.country || ''),
+ userAgent: entry.userAgent || '',
+ referer: entry.referer || ''
+ });
+ addedByCat[cat]++;
+ enqueueStreamProbe(entry.url);
+ }
+ }
+
+  // --- EpicSport decrypted deep-links (Sports) ---
+  // Epic is one source among many (TNT, Sky, ESPN, beIN, DAZN, ...): if the scan
+  // cache is empty, trigger it in the background and serve the catalog channels
+  // right away instead of blocking the whole feed on the EpicSport bypass.
+  if (wanted === 'ALL' || wanted === 'SPORTS' || wanted === 'LIVE') {
+  try {
+  let epicEntries: PlaylistEntry[] = [];
+  if (epicMode === 'off') {
+  const cachedEpic = await cacheGet('epic:scan:12');
+  if (cachedEpic) epicEntries = JSON.parse(cachedEpic) as PlaylistEntry[];
+  } else {
+  const cachedEpic = epicMode === 'auto' ? await cacheGet('epic:scan:12') : null;
+  if (cachedEpic) {
+  epicEntries = JSON.parse(cachedEpic) as PlaylistEntry[];
+  } else {
+  void EpicSportScraper.scrape(12)
+  .then((found) => { if (found.length) return cacheSet('epic:scan:12', JSON.stringify(found), 600); })
+  .catch(() => {});
+  console.log('[Empire] EpicSport cache empty — scanning in background, catalog channels served now');
+  }
+  }
+ for (const [index, entry] of epicEntries.entries()) {
+ if (!entry.url || isStreamDead(entry.url)) continue;
+ const label = /play\.php\?id=|tolive\//i.test(entry.url) ? 'Player Link' : /\.mpd(\?|$)/i.test(entry.url) ? 'Decrypted DASH' : /\.m3u8(\?|$)/i.test(entry.url) ? 'Decrypted HLS' : 'Stream';
+ parts.push({
+ id: `empire-epic-${index}`,
+ category: 'SPORTS',
+ title: `EpicSport ${label} ${index + 1}`,
+ description: `${label} • ${(() => { try { return new URL(entry.url).hostname; } catch { return 'epicsport'; } })()}${entry.clearkey ? ' • ClearKey ready' : ''}`,
+ thumbnailUrl: '',
+ streamManifestUrl: entry.url,
+ isLive: true,
+ country: '',
+ countryName: '',
+ userAgent: entry.userAgent || '',
+ referer: entry.referer || 'https://epicsport.live/'
+ });
+ }
+ } catch (e) { console.warn(`[Empire] EpicSport merge failed: ${e}`); }
+ }
+
+ const dedup = new Map<string, LiveSection>();
+ for (const section of parts) { if (!dedup.has(section.streamManifestUrl)) dedup.set(section.streamManifestUrl, section); }
+ const data = [...dedup.values()].slice(0, take);
+ await cacheSet(cacheKey, JSON.stringify(data), 120);
+ return { status: 'success', source: 'live', timestamp: new Date().toISOString(), count: data.length, data };
+ } catch (error) {
+ console.error(error);
+ reply.code(500).send({ status: 'error', message: 'Empire feed failed' });
+ }
+});
+
+// Start Server
+const start = async () => {
+ // Avoid starting listeners when this module is imported by another file.
+ if (require.main !== module) return;
+ try {
+ TcpSocketEngine.start();
+ await fastify.listen({ port: PORT, host: '0.0.0.0' });
+ console.log(`StreamHunt v5+ (TCP + Brutal) aggregation backend running`);
+  console.log(`HTTP: ${PORT}, TCP: ${TCP_PORT}`);
+  // Keep-alive: self-ping so hosted free tiers (Render) never idle-sleep.
+  const externalUrl = process.env.RENDER_EXTERNAL_URL;
+  if (externalUrl) {
+    setInterval(() => {
+      fetch(externalUrl).catch(() => {});
+    }, 10 * 60 * 1000).unref();
+    console.log(`Keep-alive enabled: ${externalUrl}`);
+  }
+ getAllLiveSections().catch((error) => console.warn(`Cache warmup failed: ${error}`));
+ SportsFinder.getEvents().catch((error) => console.warn(`Sports warmup failed: ${error}`));
+ scanCatalogInBackground().catch((error) => console.warn(`Background stream scan failed: ${error}`));
+ const streamScanTimer = setInterval(() => {
+  scanCatalogInBackground().catch((error) => console.warn(`Background stream scan failed: ${error}`));
+ }, Math.max(30000, Math.floor(DEAD_STREAM_TTL_MS / 2)));
+ streamScanTimer.unref();
+ // Always-warm EpicSport cache: keeps decrypted deep-links ready so events
+ // always have server options even if the app has been idle for a while.
+ const epicWarmTimer = setInterval(() => {
+  EpicSportScraper.scrape(12)
+  .then((found) => { if (found.length) return cacheSet('epic:scan:12', JSON.stringify(found), 900); })
+  .catch(() => {});
+ }, 5 * 60 * 1000);
+ epicWarmTimer.unref();
+ } catch (err) {
+ console.error(err);
+ process.exit(1);
+ }
+};
+
+start();
