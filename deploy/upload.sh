@@ -15,6 +15,6 @@ cd "$(dirname "$0")/.."
 
 tar czf /tmp/deploy-bundle.tgz dist package.json package-lock.json deploy .env
 scp /tmp/deploy-bundle.tgz "$TARGET:/tmp/deploy-bundle.tgz"
-ssh "$TARGET" "mkdir -p ~/typescript-project && tar xzf /tmp/deploy-bundle.tgz -C ~/typescript-project && rm /tmp/deploy-bundle.tgz && cd ~/typescript-project && chmod +x deploy/*.sh && ./deploy/serv00-setup.sh ${PORT:-3000} ${TCP_PORT:-3001}"
+ssh "$TARGET" "mkdir -p ~/typescript-project && tar xzf /tmp/deploy-bundle.tgz -C ~/typescript-project && rm /tmp/deploy-bundle.tgz && cd ~/typescript-project && chmod +x deploy/*.sh && ./deploy/serv00-setup.sh ${PORT:-3000} ${TCP_PORT:-3001} $USER.serv00.net"
 rm /tmp/deploy-bundle.tgz
 echo "Deployed to $TARGET"

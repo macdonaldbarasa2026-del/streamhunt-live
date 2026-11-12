@@ -1,0 +1,37 @@
+# AGENTS.md — Permanent Project Instructions
+
+Read this file before every deployment session. These decisions are final unless the user changes them.
+
+## Project
+- **App**: StreamHunt — Fastify backend (`backend/server.ts`) + static frontend (`frontend/`) + background scrapers + TCP engine.
+- **Runtime**: Node.js 22+ (CommonJS build via `tsc`, output in `dist/`).
+- **Dev environment**: Termux on Android. Working dir: `~/typescript-project`.
+
+## Locked provider decisions
+- **Hosting**: SERV00 (serv00.com, FreeBSD shared host, no card, always-on daemons).
+- **Database/Cache**: UPSTASH Redis — existing database `typescript-db` (ID `8ee45ec4-04c5-4c66-af58-558929426747`, endpoint `epic-lamprey-199285.upstash.io`, TLS on port 6379, Free plan, ap-southeast-1).
+- Do NOT suggest Render, Railway, Fly, Koyeb or other hosts.
+- Do NOT create new Upstash databases. Do NOT ask the user to re-authenticate Upstash.
+- Upstash CLI is authenticated in the user's Termux. OpenCode has the Upstash MCP configured in `~/.config/opencode/opencode.jsonc` (preserve it).
+
+## Secrets policy
+- All credentials via environment variables only. `.env` is the single credential source locally; on Serv00 it lives at `~/typescript-project/.env`.
+- `REDIS_URL` = `rediss://...` (TLS) — never hardcode, never print, never commit.
+- `.gitignore` excludes `.env`, logs, `dump.rdb`, `node_modules/`, `dist/`.
+
+## Build & run
+- `npm run build` → `sh deploy/build.sh` (tsc → `dist/`, copies `frontend/` → `dist/frontend/`). Type warnings are tolerated; runtime is verified.
+- Local run: `npm start` (tsx) or `npm run start:prod` (compiled).
+- Serv00: run `node dist/backend/server.js` as a background daemon — NOT as a "nodejs" www type (that dies after 24h idle). Watchdog via crontab: `deploy/watchdog.sh`.
+- Env vars used by the app: `PORT` (HTTP), `TCP_PORT` (TCP engine), `REDIS_URL`, optional `AGGRESSIVE_MODE`.
+- Free-tier keep-alive: app self-pings `RENDER_EXTERNAL_URL` if set (legacy from Render consideration; harmless on Serv00).
+
+## Deployment path (Serv00)
+- Scripts in `deploy/`: `build.sh`, `start.sh`, `watchdog.sh`, `serv00-setup.sh`, `upload.sh`.
+- Serv00 specifics: FreeBSD (no Docker/apt), `devil` CLI for ports/sites, max 15 processes, 512 MB RAM, 3 TCP/UDP ports (reserve via panel), account requires login every ~90 days or it is deleted.
+- SSH deploy key: `~/.ssh/serv00_deploy` (ed25519). Public key must be added by the user to their Serv00 account (DevilWEB SSH keys or `~/.ssh/authorized_keys`).
+
+## Status log
+- [2026-11-12] Redis verified: read/write OK against `typescript-db` via ioredis TLS.
+- [2026-11-12] Compiled build verified locally: HTTP 200, API tested, Redis connected, restart recovery OK.
+- [2026-11-12] Pending: Serv00 SSH authorization (user action), then upload + live verification.

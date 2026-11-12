@@ -13,5 +13,7 @@ for p in $(pgrep -f "node dist/backend/server.js" 2>/dev/null); do
 done
 sleep 1
 
-nohup node "$APP_DIR/dist/backend/server.js" >> "$LOG" 2>&1 &
+NODE_BIN="$(command -v node || command -v node22 || echo /usr/local/bin/node22)"
+
+nohup "$NODE_BIN" "$APP_DIR/dist/backend/server.js" >> "$LOG" 2>&1 &
 echo "Started PID $! (log: $LOG)"
