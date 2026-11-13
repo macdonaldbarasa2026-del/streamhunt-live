@@ -1064,14 +1064,10 @@ function epicEventScore(title: string, event: SportsEvent): number {
   const home = teamMatchScore(text, event.homeTeam);
   const away = teamMatchScore(text, event.awayTeam);
   const league = leagueMatchScore(text, event);
+  // Match only when both teams are identified, or at least one team + the league
   if (home > 0 && away > 0) return 100 + home + away;
   if (Math.max(home, away) > 0 && league > 0) return 60 + Math.max(home, away) + league;
-  if (league >= 6) {
-    // Competition-only match: only trust it when both sides play the same sport.
-    const source = sportContext(text);
-    const target = sportContext(`${event.sport} ${event.league} ${event.homeTeam.name} ${event.awayTeam.name}`);
-    if (source && target && source === target) return 25;
-  }
+  // Never leak unrelated matches just because of generic league/competition names
   return 0;
 }
 
@@ -1098,12 +1094,12 @@ async function mergeEpicServers(events: SportsEvent[]): Promise<void> {
    const score = epicEventScore(entry.title, event);
    // Strong similarity attaches anywhere; weak competition-only matches only
    // fill events that would otherwise have zero or too few server options.
-   const minScore = event.streams.length === 0 ? 25 : event.streams.length < 3 ? 60 : 100;
+   const minScore = 60; // Require verified team name match
    if (score < minScore) continue;
    event.streams.push({ id: `${event.id}-epic-${index}`, title: entry.title || 'EpicSport Server', thumbnailUrl: '', streamManifestUrl: entry.url, userAgent: entry.userAgent || '', referer: entry.referer || '', server: 'Epic' });
    added++;
   }
-  if (event.streams.length > 1) event.streams.sort((a, b) => Number((a.server || '') === 'Epic') - Number((b.server || '') === 'Epic'));
+  if (event.streams.length > 1) event.streams.sort((a, b) => Number((b.server || '') === 'Epic') - Number((a.server || '') === 'Epic'));
  }
  if (added) console.log(`[Sports] Attached ${added} EpicSport server option(s) to events by similarity match`);
 }
@@ -1195,12 +1191,13 @@ class SportsFinder {
   scored = scored.filter(({ entry }) => !isStreamDead(entry.url));
  let mode: SportsEvent['streamMatch'] = 'none';
  const bestScore = scored[0]?.score || 0;
-  if (!scored.length) {
-   mode = 'suggested';
-   const suggestions = index.filter((item) => item.sports).slice(0, 12);
-   for (const { entry } of suggestions) enqueueStreamProbe(entry.url);
-   scored.push(...suggestions.filter((item) => !isStreamDead(item.entry.url)).map(({ entry }) => ({ entry, score: 0 })));
-  } else if (bestScore >= 100) { mode = 'broadcaster'; } else if (bestScore >= 10) { mode = 'league'; } else { mode = 'suggested'; }
+  if (bestScore >= 100) {
+   mode = 'broadcaster';
+  } else if (bestScore >= 30) {
+   mode = 'league';
+  } else {
+   scored = []; // Do NOT dump unrelated sports channels (e.g. car racing) into unmatched matches!
+  }
   const streams: SportsStream[] = [];
   const seen = new Set<string>();
   for (const { entry } of scored) {
