@@ -950,7 +950,7 @@ function matchCard(match) {
   const live = match.state === 'in';
   const stateClass = live ? 'live' : match.state === 'post' ? 'finished' : '';
   const label = live ? 'LIVE' : match.state === 'post' ? 'FT' : (kickoffLabel(match) || match.status || 'SOON');
-  const streams = match.streams || [];
+  const streams = (match.streams || []).filter((s) => s && (s.streamManifestUrl || s.url));
   const servers = [];
   const seenServers = new Set();
   for (const s of streams) {
@@ -961,7 +961,7 @@ function matchCard(match) {
   const more = servers.length > 3 ? `<span class="server-chip more">+${servers.length - 3}</span>` : '';
   const serverRow = servers.length
     ? `<div class="match-servers">${chips}${more}</div>`
-    : '<p class="match-note">No stream link yet</p>';
+    : '<div class="match-servers"><span class="server-chip" style="opacity:.65;background:transparent;border-style:dashed;">No stream yet</span></div>';
   return `<button class="match-card" data-event="${escapeHtml(match.id)}">
     <div class="match-top">
       <span class="match-league">${escapeHtml(match.league || '')}</span>
@@ -1623,8 +1623,36 @@ function streamsFromMatch(match) {
 }
 
 function openMatch(match) {
-  const streams = streamsFromMatch(match);
-  if (!streams.length) { showToast('No stream link found for this match yet.', 'error'); return; }
+  let streams = streamsFromMatch(match);
+  if (!streams.length) {
+    // Dynamic search fallback: check state.empire.SPORTS for any stream mentioning either team
+    const home = ((match.homeTeam && match.homeTeam.name) || '').toLowerCase().trim();
+    const away = ((match.awayTeam && match.awayTeam.name) || '').toLowerCase().trim();
+    const pool = state.empire.SPORTS || [];
+    const matchedItems = pool.filter((item) => {
+      const combined = `${item.title || ''} ${item.description || ''}`.toLowerCase();
+      if (home && home.length > 3 && combined.includes(home)) return true;
+      if (away && away.length > 3 && combined.includes(away)) return true;
+      return false;
+    });
+
+    if (matchedItems.length) {
+      streams = matchedItems.map((item, index) => ({
+        id: `${match.id}-discovered-${index}`,
+        category: 'SPORTS',
+        title: serverLabel(item) || 'Discovered Feed',
+        description: item.title || (match.league || ''),
+        streamManifestUrl: item.streamManifestUrl || item.url || '',
+        referer: item.referer || '',
+        userAgent: item.userAgent || ''
+      }));
+    }
+  }
+
+  if (!streams.length) {
+    showToast('No stream link available for this match yet. Tap Rescan or check All Sports Sources below.', 'error');
+    return;
+  }
   state.queue = streams;
   state.queueIndex = 0;
   state.cycleCount = 0;
