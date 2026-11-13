@@ -85,25 +85,74 @@ main.view.active { display: block; }
 .view-head h1 { font-size: 22px; font-weight: 800; }
 .view-head p { color: var(--text-dim); font-size: 13px; margin-top: 3px; }
 
-/* ---------- HERO (Home) ---------- */
+/* ---------- HERO (Home) — Pro redesign ---------- */
 .hero {
-  margin: 8px 16px 18px; padding: 22px 18px;
-  border-radius: 20px;
-  background: linear-gradient(135deg, rgba(109,92,255,.22), rgba(0,194,255,.10)), var(--surface);
-  border: 1px solid var(--border);
+  margin: 8px 16px 18px;
+  padding: 24px 20px 20px;
+  border-radius: 24px;
+  background:
+    linear-gradient(135deg, rgba(109,92,255,.28) 0%, rgba(0,194,255,.12) 60%, rgba(255,77,109,.08) 100%),
+    var(--surface);
+  border: 1px solid rgba(109,92,255,.35);
+  box-shadow: 0 8px 32px rgba(109,92,255,.18), 0 1px 0 rgba(255,255,255,.04) inset;
   overflow: hidden; position: relative;
 }
-.hero::after {
-  content: ''; position: absolute; right: -40px; top: -40px;
-  width: 160px; height: 160px; border-radius: 50%;
-  background: radial-gradient(circle, rgba(0,194,255,.25), transparent 70%);
-  pointer-events: none;
+.hero::before {
+  content: ''; position: absolute; left: -60px; bottom: -60px;
+  width: 200px; height: 200px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(109,92,255,.2), transparent 70%);
+  pointer-events: none; animation: heroOrb 6s ease-in-out infinite alternate;
 }
-.hero h2 { font-size: 21px; font-weight: 800; line-height: 1.25; }
-.hero p { color: var(--text-dim); font-size: 13.5px; margin-top: 6px; max-width: 34ch; }
-.hero .stats { display: flex; gap: 18px; margin-top: 16px; }
-.hero .stat b { font-size: 18px; font-weight: 800; color: var(--accent-2); display: block; }
-.hero .stat span { font-size: 11px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .6px; }
+.hero::after {
+  content: ''; position: absolute; right: -30px; top: -30px;
+  width: 180px; height: 180px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(0,194,255,.22), transparent 70%);
+  pointer-events: none; animation: heroOrb 8s ease-in-out infinite alternate-reverse;
+}
+@keyframes heroOrb {
+  from { transform: scale(1) translate(0,0); }
+  to   { transform: scale(1.18) translate(10px,-10px); }
+}
+.hero-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 10px; font-weight: 700; letter-spacing: .9px; text-transform: uppercase;
+  color: var(--live); border: 1px solid rgba(255,77,109,.4);
+  background: rgba(255,77,109,.12); border-radius: 20px;
+  padding: 3px 9px; margin-bottom: 10px;
+}
+.hero-badge .dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--live);
+  animation: heropulse 1.4s ease-in-out infinite;
+}
+@keyframes heropulse {
+  0%,100% { opacity: 1; transform: scale(1); }
+  50%      { opacity: .5; transform: scale(.7); }
+}
+.hero h2 {
+  font-size: 22px; font-weight: 900; line-height: 1.22;
+  background: linear-gradient(90deg, #fff 0%, rgba(0,194,255,.9) 100%);
+  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+.hero p { color: var(--text-dim); font-size: 13px; margin-top: 7px; max-width: 32ch; line-height: 1.55; }
+.hero-divider {
+  height: 1px;
+  background: linear-gradient(90deg, rgba(109,92,255,.4), rgba(0,194,255,.2), transparent);
+  margin: 16px 0;
+}
+.hero .stats { display: flex; gap: 0; margin-top: 0; }
+.hero .stat { flex: 1; text-align: center; position: relative; }
+.hero .stat + .stat::before {
+  content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  width: 1px; height: 60%; background: var(--border);
+}
+.hero .stat b {
+  font-size: 20px; font-weight: 900; display: block;
+  background: linear-gradient(135deg, var(--accent-2), #a78fff);
+  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+.hero .stat span { font-size: 10px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .7px; margin-top: 2px; display: block; }
 
 /* ---------- RAILS ---------- */
 .rail { margin-bottom: 22px; }
@@ -425,8 +474,10 @@ main.view.active { display: block; }
 <!-- HOME -->
 <main class="view active" id="view-home">
   <div class="hero">
-    <h2>Everything live, in one place.</h2>
-    <p>Channels, sports links &amp; music — decrypted and ready to play.</p>
+    <div class="hero-badge"><span class="dot"></span>Streaming Now</div>
+    <h2>Everything live,<br>in one place.</h2>
+    <p>Channels, sports &amp; music — decrypted and ready to play.</p>
+    <div class="hero-divider"></div>
     <div class="stats">
       <div class="stat"><b id="statChannels">–</b><span>Channels</span></div>
       <div class="stat"><b id="statSports">–</b><span>Sports</span></div>
