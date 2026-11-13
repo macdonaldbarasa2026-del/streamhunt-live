@@ -50,6 +50,40 @@ async function cacheSet(key: string, value: string, ttlSeconds: number): Promise
  try { await redis.set(key, value, 'EX', ttlSeconds); } catch (e) { console.log(`[Redis] Set failed: ${e}`); }
 }
 
+// --- IN-MEMORY HOT CACHE (502 prevention) ---
+// Render free tier: 512 MB, 1 vCPU. When Redis misses, every API hit re-runs
+// heavy scrapes (catalog scans, attachStreams over 10k+ entries, epic decrypt)
+// — requests pile up, CPU saturates, the process gets killed and the gateway
+// answers 502. This bounded hot layer answers repeat hits from process memory
+// in microseconds. Entries expire after 60s, the map is size-capped so it can
+// never balloon memory, and stale entries (up to 10 min) still answer when a
+// scrape throws — degraded freshness instead of an error page.
+interface MemoryEntry { value: string; at: number; }
+const MEMORY_CACHE = new Map<string, MemoryEntry>();
+const MEMORY_CACHE_TTL_MS = 60_000;
+const MEMORY_CACHE_STALE_MS = 10 * 60_000;
+const MEMORY_CACHE_MAX_ENTRIES = 40;
+
+function memoryGet(key: string, allowStale = false): string | null {
+ const entry = MEMORY_CACHE.get(key);
+ if (!entry) return null;
+ const age = Date.now() - entry.at;
+ if (age < MEMORY_CACHE_TTL_MS) return entry.value;
+ if (allowStale && age < MEMORY_CACHE_STALE_MS) return entry.value;
+ return null;
+}
+
+function memorySet(key: string, value: string): void {
+ MEMORY_CACHE.set(key, { value, at: Date.now() });
+ if (MEMORY_CACHE.size <= MEMORY_CACHE_MAX_ENTRIES) return;
+ let oldestKey = '';
+ let oldestAt = Number.POSITIVE_INFINITY;
+ for (const [entryKey, entry] of MEMORY_CACHE) {
+  if (entry.at < oldestAt) { oldestAt = entry.at; oldestKey = entryKey; }
+ }
+ if (oldestKey) MEMORY_CACHE.delete(oldestKey);
+}
+
 // --- SCHEMA ---
 interface LiveSection {
  id: string;
@@ -1752,7 +1786,16 @@ fastify.get('/api/v1/live-sections', async (request, reply) => {
   const category = IptvCatalog.categoryFor(entry.group || '', entry.title);
   return { id: `country-${countryKey}-${index}`, category, title: ScrapeEngine.cleanTitle(entry.title), description: `${entry.group || category} • Live`, thumbnailUrl: entry.logo || '', streamManifestUrl: entry.url, isLive: true, country: countryKey, countryName: countryName(countryKey), userAgent: entry.userAgent || '', referer: entry.referer || '' };
   });
- } else { sections = await getAllLiveSections(); }
+ } else {
+  const memKey = `mem:live_sections:${STREAMS_PER_CATEGORY}`;
+  const memHit = memoryGet(memKey);
+  if (memHit) {
+   sections = JSON.parse(memHit) as LiveSection[];
+  } else {
+   sections = await getAllLiveSections();
+   memorySet(memKey, JSON.stringify(sections));
+  }
+ }
  let filtered = category ? sections.filter((section) => section.category === category.toUpperCase()): sections;
  const start = Math.max(0, Number.parseInt(offset || '0', 10) || 0);
  const take = Number.parseInt(limit || '', 10);
@@ -1766,12 +1809,28 @@ fastify.get('/api/v1/live-sections', async (request, reply) => {
 fastify.get('/api/v1/sports/events', async (request, reply) => {
  try {
  const { q, sport, league, state, date, limit, network, broadcaster } = request.query as { q?: string; sport?: string; league?: string; state?: 'live' | 'upcoming' | 'finished' | 'all'; date?: string; limit?: string; network?: string; broadcaster?: string };
- let events = await SportsFinder.getEvents(date);
+ const eventsMemKey = `mem:sports_events:${(date && /^\d{8}$/.test(date)) ? date : 'today'}`;
+ let events: Awaited<ReturnType<typeof SportsFinder.getEvents>>;
+ try {
+  const memHit = memoryGet(eventsMemKey);
+  if (memHit) {
+   events = JSON.parse(memHit) as typeof events;
+  } else {
+   events = await SportsFinder.getEvents(date);
+   events = await SportsFinder.attachStreams(events);
+   memorySet(eventsMemKey, JSON.stringify(events));
+  }
+ } catch (error) {
+  const stale = memoryGet(eventsMemKey, true);
+  if (stale) {
+   events = JSON.parse(stale) as typeof events;
+   console.warn(`[MemoryCache] sports events scrape failed — serving stale: ${error}`);
+  } else throw error;
+ }
  if (sport) { const value = sport.toLowerCase(); events = events.filter((event) => event.sport.toLowerCase() === value || event.leagueSlug.toLowerCase().includes(value)); }
  if (league) { const value = league.toLowerCase(); events = events.filter((event) => event.leagueSlug.toLowerCase() === value || event.league.toLowerCase().includes(value)); }
  if (q) { events = events.filter((event) => SportsFinder.matchesQuery(event, q)); }
  if (state && state !== 'all') { const wanted = state === 'live' ? 'in': state === 'upcoming' ? 'pre': 'post'; events = events.filter((event) => event.state === wanted); } else if (!state) { events = events.filter((event) => event.state !== 'post'); }
- events = await SportsFinder.attachStreams(events);
  const networkKey = (network || broadcaster || '').trim().toLowerCase();
  if (networkKey && networkKey !== 'all') {
  events = events.filter((event) => {
@@ -2159,8 +2218,11 @@ fastify.get('/api/v1/empire', async (request, reply) => {
  const epicMode = (epic || 'auto').toLowerCase(); // auto=cache, live=force rescan, off=skip
 
  const cacheKey = `empire:${wanted}:${countryKey || 'all'}:${query || '-'}:${take}:${epicMode}`;
+ const empireMemKey = `mem:${cacheKey}`;
  if (epicMode !== 'live') {
- const cached = await cacheGet(cacheKey);
+  const memHit = memoryGet(empireMemKey);
+  if (memHit) { try { const parsed = JSON.parse(memHit) as LiveSection[]; if (Array.isArray(parsed) && parsed.length) return { status: 'success', source: 'mem-cache', timestamp: new Date().toISOString(), count: parsed.length, data: parsed }; } catch {} }
+  const cached = await cacheGet(cacheKey);
  if (cached) { try { const parsed = JSON.parse(cached) as LiveSection[]; if (Array.isArray(parsed) && parsed.length) return { status: 'success', source: 'cache', timestamp: new Date().toISOString(), count: parsed.length, data: parsed }; } catch {} }
  }
 
@@ -2252,8 +2314,19 @@ fastify.get('/api/v1/empire', async (request, reply) => {
  for (const section of parts) { if (!dedup.has(section.streamManifestUrl)) dedup.set(section.streamManifestUrl, section); }
  const data = [...dedup.values()].slice(0, take);
  await cacheSet(cacheKey, JSON.stringify(data), 120);
+ memorySet(empireMemKey, JSON.stringify(data));
  return { status: 'success', source: 'live', timestamp: new Date().toISOString(), count: data.length, data };
  } catch (error) {
+ const stale = epicMode !== 'live' ? memoryGet(empireMemKey, true) : null;
+ if (stale) {
+  try {
+   const parsed = JSON.parse(stale) as LiveSection[];
+   if (Array.isArray(parsed) && parsed.length) {
+    console.warn(`[MemoryCache] empire rebuild failed — serving stale: ${error}`);
+    return { status: 'success', source: 'stale-cache', timestamp: new Date().toISOString(), count: parsed.length, data: parsed };
+   }
+  } catch {}
+ }
  console.error(error);
  reply.code(500).send({ status: 'error', message: 'Empire feed failed' });
  }
