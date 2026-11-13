@@ -32,6 +32,7 @@ Read this file before every deployment session. These decisions are final unless
 - SSH deploy key: `~/.ssh/serv00_deploy` (ed25519). Public key must be added by the user to their Serv00 account (DevilWEB SSH keys or `~/.ssh/authorized_keys`).
 
 ## Status log
+- [2026-11-13] TEMPORARY HOST CHANGE (user decision): Serv00 verification pending ~72h, deploying on **Render free** in the meantime. Blueprint: `render.yaml` (node 22, build `npm ci && npm run build`, start `npm run start:prod`, healthcheck `/api/v1/countries`, region frankfurt). `REDIS_URL` must be set in the Render dashboard (same Upstash `typescript-db`). Keep-alive self-ping via `RENDER_EXTERNAL_URL` already in `backend/server.ts`. TCP engine binds internally only (not publicly reachable on Render). Serv00 deploy scripts stay in `deploy/` for when the account is approved.
 - [2026-11-12] Redis verified: read/write OK against `typescript-db` via ioredis TLS.
 - [2026-11-12] Compiled build verified locally: HTTP 200, API tested, Redis connected, restart recovery OK.
 - [2026-11-12] Pending: Serv00 SSH authorization (user action), then upload + live verification.
