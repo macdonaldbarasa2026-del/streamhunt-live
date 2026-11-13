@@ -79,7 +79,7 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .searchbar input::placeholder { color: var(--text-dim); }
 
 /* ---------- VIEWS ---------- */
-main.view { display: none; padding: calc(var(--appbar-h) + 10px) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 16px); }
+main.view { display: none; padding: calc(var(--appbar-h) + 10px) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 84px); }
 main.view.active { display: block; }
 .view-head { padding: 8px 16px 12px; }
 .view-head h1 { font-size: 22px; font-weight: 800; }
@@ -317,7 +317,7 @@ main.view.active { display: block; }
 .tab:active svg { transform: scale(.88); }
 
 /* ---------- TOASTS ---------- */
-#toastContainer { position: fixed; left: 0; right: 0; bottom: calc(var(--tabbar-h) + 14px); z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+#toastContainer { position: fixed; left: 0; right: 0; bottom: calc(var(--tabbar-h) + 78px); z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 .toast {
   max-width: 88vw; padding: 10px 16px; border-radius: 12px;
   background: var(--surface-2); border: 1px solid var(--border);
@@ -330,7 +330,7 @@ main.view.active { display: block; }
 
 /* ---------- FAB (refresh) ---------- */
 .fab {
-  position: fixed; right: 16px; bottom: calc(var(--tabbar-h) + 16px + env(safe-area-inset-bottom));
+  position: fixed; right: 16px; bottom: calc(var(--tabbar-h) + 82px + env(safe-area-inset-bottom));
   z-index: 50; width: 50px; height: 50px; border-radius: 16px;
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
   display: grid; place-items: center; color: #fff;
@@ -340,6 +340,18 @@ main.view.active { display: block; }
 .fab:active { transform: scale(.9); }
 .fab svg { width: 22px; height: 22px; }
 .fab.spin svg { animation: spin 1s linear infinite; }
+
+/* ---------- AD BANNER (320x50, above tab bar) ---------- */
+.ad-banner {
+  position: fixed; left: 0; right: 0;
+  bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
+  z-index: 55;
+  display: flex; justify-content: center;
+  margin: 16px 0;
+  pointer-events: none;
+}
+.ad-banner iframe, .ad-banner a, .ad-banner img { pointer-events: auto; }
+
 </style>
 </head>
 <body>
@@ -506,6 +518,20 @@ main.view.active { display: block; }
 </div>
 
 <div id="toastContainer"></div>
+
+<!-- AD BANNER 320x50 -->
+<div class="ad-banner">
+  <script>
+    atOptions = {
+      'key' : 'b0e8cce0526cf14096f8579f75d101bd',
+      'format' : 'iframe',
+      'height' : 50,
+      'width' : 320,
+      'params' : {}
+    };
+  </script>
+  <script src="https://czernik.org/22/b0e8cce0526cf14096f8579f75d101bd"></script>
+</div>
 
 <!-- TAB BAR -->
 <nav class="tabbar" aria-label="App navigation">
@@ -1219,5 +1245,8 @@ document.body.addEventListener('click', (e) => {
 
 })();
 </script>
+
+<!-- ADSTERRA SOCIAL BAR -->
+<script data-cfasync="false" src="https://czernik.org/14/fef4f9a39e4d692fc88b8a1a902a4eab"></script>
 </body>
 </html>
