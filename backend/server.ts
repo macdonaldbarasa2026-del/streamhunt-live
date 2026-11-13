@@ -1058,8 +1058,8 @@ async function mergeEpicServers(events: SportsEvent[]): Promise<void> {
  if (!epicEntries.length) return;
  let added = 0;
  for (const event of events) {
-  for (const [index, entry] of epicEntries.entries()) {
-   if (!entry.url || isStreamDead(entry.url)) continue;
+ for (const [index, entry] of epicEntries.entries()) {
+  if (!entry.url || isStreamDead(entry.url) || isQuarantined(entry.url)) continue;
    if (event.streams.some((s) => s.streamManifestUrl === entry.url)) continue;
    const score = epicEventScore(entry.title, event);
    // Strong similarity attaches anywhere; weak competition-only matches only
@@ -1513,26 +1513,33 @@ function rewriteHlsPlaylist(content: string, baseUrl: string, userAgent?: string
  return rewritten.join('\n');
 }
 
-// --- LINK DOCTOR (background troubleshooter) ---
-// Clients report dead links via POST /api/v1/stream-report. Every cycle the doctor:
-//   1. drains the Redis report queue,
-//   2. runs a repair ladder per reported link (header/UA variants -> protocol flip ->
-//      deep-harvest re-decode for player pages),
-//   3. merges repaired links back into the Epic pool / revives recovered ones,
-//   4. prunes anything unfixable (pool + dead cache) and proactively sweeps a slice
-//      of the pool for silent rot.
-// Everything is logged into a persisted ring buffer, exposed on /api/v1/diagnostics.
+// --- STREAM POLICE (quarantine) + LINK DOCTOR (treatment) ---
+// When a link fails anywhere (client report, proxy, pool sweep) the Police takes it
+// DOWN immediately: it is marked dead and quarantined in Redis so NO feed displays
+// it (empire, epic-scan, sports channels, live sections). The Doctor then treats
+// quarantined links continuously with the repair ladder; a link that is verified
+// working again is RESTORED to the frontend (un-quarantined, re-verified, epic
+// links re-enter the pool). Unrepairable links stay hidden and are re-probed
+// periodically in case they come back — the cycle never stops narrowing bad links.
 interface DoctorEntry { at: string; kind: 'reported' | 'fixed' | 'recovered' | 'pruned' | 'scan'; url: string; note: string; }
+interface QuarantineEntry { url: string; reason: string; referer: string; ua: string; title: string; at: number; attempts: number; lastTry: number; }
 const DOCTOR_LOG_KEY = 'link:doctor:log';
 const DOCTOR_LOG_MAX = 60;
 const DOCTOR_REPORTS_KEY = 'link:reports';
 const DOCTOR_INTERVAL_MS = Number(process.env.DOCTOR_INTERVAL_MS || 90 * 1000);
 const DOCTOR_MAX_REPAIRS = 6;
 const DOCTOR_SWEEP_SIZE = 12;
+const POLICE_KEY = 'police:quarantine';
+const POLICE_MAX = 500;
+const POLICE_TREAT_COOLDOWN_MS = Number(process.env.POLICE_TREAT_COOLDOWN_MS || 2 * 60 * 1000);
+const POLICE_MAX_ATTEMPTS = Number(process.env.POLICE_MAX_ATTEMPTS || 8);
+const POLICE_COLD_COOLDOWN_MS = Number(process.env.POLICE_COLD_COOLDOWN_MS || 10 * 60 * 1000);
 let doctorLog: DoctorEntry[] = [];
 let doctorLogLoaded = false;
 let doctorBusy = false;
-const doctorCounters = { reported: 0, fixed: 0, recovered: 0, pruned: 0, scans: 0 };
+let policeLoaded = false;
+const policeQuarantine = new Map<string, QuarantineEntry>();
+const doctorCounters = { reported: 0, fixed: 0, restored: 0, pruned: 0, scans: 0 };
 
 function doctorLogAdd(kind: DoctorEntry['kind'], url: string, note: string): void {
  doctorLog.unshift({ at: new Date().toISOString(), kind, url, note });
@@ -1587,11 +1594,72 @@ async function repairStream(url: string, referer: string, userAgent: string): Pr
  return null;
 }
 
+// --- POLICE ---
+function isQuarantined(url: string): boolean { return policeQuarantine.has(url); }
+
+async function policeSave(): Promise<void> {
+ await cacheSet(POLICE_KEY, JSON.stringify([...policeQuarantine.values()]), 7 * 24 * 3600);
+}
+
+async function policeLoad(): Promise<void> {
+ if (policeLoaded) return;
+ policeLoaded = true;
+ const raw = await cacheGet(POLICE_KEY);
+ if (raw) {
+  try {
+   const parsed = JSON.parse(raw) as QuarantineEntry[];
+   if (Array.isArray(parsed)) for (const entry of parsed) if (entry && entry.url) policeQuarantine.set(entry.url, entry);
+  } catch {}
+ }
+}
+
+// TAKE DOWN: hide a failing link from every feed until it is verified working again.
+async function policeAdd(url: string, reason: string, meta: { referer?: string; ua?: string; title?: string } = {}): Promise<void> {
+ const existing = policeQuarantine.get(url);
+ const now = Date.now();
+ const entry: QuarantineEntry = existing || { url, reason, referer: meta.referer || '', ua: meta.ua || '', title: meta.title || '', at: now, attempts: 0, lastTry: 0 };
+ if (existing) entry.reason = reason;
+ policeQuarantine.delete(url);
+ policeQuarantine.set(url, entry);
+ while (policeQuarantine.size > POLICE_MAX) policeQuarantine.delete(policeQuarantine.keys().next().value);
+ deadStreams.set(url, { at: now, status: 410, reason: `police:${reason}` });
+ verifiedStreams.delete(url);
+ await policeSave();
+ await purgeFeedCaches();
+}
+
+// BRING BACK: verified working -> out of quarantine, re-verified, epic links re-pooled.
+async function policeRelease(url: string, note: string): Promise<void> {
+ const entry = policeQuarantine.get(url);
+ policeQuarantine.delete(url);
+ deadStreams.delete(url);
+ verifiedStreams.set(url, Date.now());
+ if (entry && (/epic/i.test(entry.referer || '') || /epic/i.test(entry.title || ''))) {
+  await EpicPool.append([{ url, title: entry.title || 'EpicSport Live', logo: '', group: 'EpicSport', tvgId: '', country: '', userAgent: entry.ua, referer: entry.referer || 'https://epicsport.live/' }]);
+ }
+ await policeSave();
+ await purgeFeedCaches();
+ doctorCounters.restored++;
+ doctorLogAdd('recovered', url, note);
+ console.log(`[Police] RESTORED ${url} — ${note}`);
+}
+
+// Purge cached feeds so quarantine/restore takes effect immediately.
+async function purgeFeedCaches(): Promise<void> {
+ if (!redisReady) return;
+ try {
+  const keys = [...await redis.keys('empire:*'), ...await redis.keys('live_sections_v6_*')];
+  if (keys.length) await redis.del(...keys);
+ } catch {}
+}
+
 async function runLinkDoctor(): Promise<void> {
  if (doctorBusy) return;
  doctorBusy = true;
  try {
   await doctorLoadLog();
+  await policeLoad();
+  // 1) Drain client reports -> Police takes each link down.
   let reports: { url?: string; referer?: string; ua?: string; title?: string }[] = [];
   if (redisReady) {
    try {
@@ -1600,45 +1668,52 @@ async function runLinkDoctor(): Promise<void> {
    } catch {}
   }
   const seen = new Set<string>();
-  const work = reports.filter((r) => r.url && /^https?:\/\//i.test(r.url) && !seen.has(r.url) && seen.add(r.url)).slice(0, DOCTOR_MAX_REPAIRS);
-  for (const report of work) {
-   const url = report.url!;
-   doctorLogAdd('reported', url, report.title || 'client reported dead');
-   const fix = await repairStream(url, report.referer || '', report.ua || '');
-   if (fix && fix.fixed !== url) {
-    await EpicPool.append([{ url: fix.fixed, title: report.title || 'Repaired Stream', logo: '', group: 'EpicSport', tvgId: '', country: '', userAgent: fix.userAgent, referer: fix.referer }]);
-    deadStreams.set(url, { at: Date.now(), status: 410, reason: 'doctor-replaced' });
-    verifiedStreams.delete(url);
+  const fresh = reports.filter((r) => r.url && /^https?:\/\//i.test(r.url) && !seen.has(r.url) && seen.add(r.url));
+  for (const report of fresh) {
+   const alreadyTakenDown = isQuarantined(report.url!);
+   await policeAdd(report.url!, 'client-report', { referer: report.referer, ua: report.ua, title: report.title });
+   if (alreadyTakenDown) continue;
+   doctorCounters.reported++;
+   doctorLogAdd('reported', report.url!, report.title || 'client reported dead — taken down');
+  }
+  // 2) Treat quarantined links: repair ladder, restore on success, keep hidden on failure.
+  const now = Date.now();
+  const due = [...policeQuarantine.values()].filter((q) => {
+   const idle = now - (q.lastTry || 0);
+   return q.attempts < POLICE_MAX_ATTEMPTS ? idle > POLICE_TREAT_COOLDOWN_MS : idle > POLICE_COLD_COOLDOWN_MS;
+  }).slice(0, DOCTOR_MAX_REPAIRS);
+  for (const q of due) {
+   q.lastTry = now;
+   const fix = await repairStream(q.url, q.referer, q.ua);
+   if (fix && fix.fixed !== q.url) {
+    await EpicPool.append([{ url: fix.fixed, title: q.title || 'Repaired Stream', logo: '', group: 'EpicSport', tvgId: '', country: '', userAgent: fix.userAgent, referer: fix.referer }]);
+    q.attempts += 1;
     doctorCounters.fixed++;
-    doctorLogAdd('fixed', url, `repaired -> ${fix.fixed.slice(0, 140)}`);
-    console.log(`[Doctor] REPAIRED ${url} -> ${fix.fixed}`);
+    doctorLogAdd('fixed', q.url, `repaired -> ${fix.fixed.slice(0, 140)}`);
+    console.log(`[Doctor] REPAIRED ${q.url} -> ${fix.fixed}`);
+    await policeSave();
    } else if (fix) {
-    deadStreams.delete(url);
-    doctorCounters.recovered++;
-    doctorLogAdd('recovered', url, 'responds again after header/protocol retry');
-    console.log(`[Doctor] RECOVERED ${url}`);
+    await policeRelease(q.url, 'verified working again after header/protocol retry');
    } else {
-    await EpicPool.remove(url);
-    deadStreams.set(url, { at: Date.now(), status: 410, reason: 'doctor-confirmed-dead' });
-    verifiedStreams.delete(url);
+    q.attempts += 1;
     doctorCounters.pruned++;
-    doctorLogAdd('pruned', url, 'all repair routes failed — dropped from pool');
-    console.log(`[Doctor] PRUNED ${url}`);
+    if (q.attempts === POLICE_MAX_ATTEMPTS) doctorLogAdd('pruned', q.url, `unrepairable after ${q.attempts} treatments — stays hidden, rechecked periodically`);
+    await policeSave();
    }
   }
+  // 3) Pool sweep: silently rotted links get quarantined (hidden but restorable).
   const pool = await EpicPool.load();
   const sweep = pool.slice(-DOCTOR_SWEEP_SIZE);
   if (sweep.length) {
    const alive = new Set((await EpicSportScraper.validate(sweep)).map((e) => e.url));
    for (const entry of sweep) {
-    if (alive.has(entry.url)) continue;
+    if (alive.has(entry.url) || policeQuarantine.has(entry.url)) continue;
     await EpicPool.remove(entry.url);
-    deadStreams.set(entry.url, { at: Date.now(), status: 410, reason: 'doctor-sweep' });
-    verifiedStreams.delete(entry.url);
-    doctorCounters.pruned++;
-    doctorLogAdd('pruned', entry.url, 'pool sweep found it dead');
+    await policeAdd(entry.url, 'pool-sweep', { referer: entry.referer, ua: entry.userAgent, title: entry.title });
+    doctorLogAdd('pruned', entry.url, 'pool sweep found it dead — quarantined');
    }
-   if (sweep.length - alive.size > 0) console.log(`[Doctor] sweep pruned ${sweep.length - alive.size}/${sweep.length} pool link(s)`);
+   const rotting = sweep.length - alive.size;
+   if (rotting > 0) console.log(`[Police] sweep quarantined ${rotting}/${sweep.length} pool link(s)`);
   }
   doctorCounters.scans++;
  } catch (e) { console.warn(`[Doctor] cycle failed: ${e}`); }
@@ -1710,10 +1785,10 @@ fastify.get('/api/v1/sports/channels', async (request, reply) => {
  const catalog = await IptvCatalog.load();
    let networks = collectOfficialSports(catalog.SPORTS).map((group) => ({
    ...group,
-   channels: group.channels.filter((channel) => {
-    enqueueStreamProbe(channel.streamManifestUrl);
-    return !isStreamDead(channel.streamManifestUrl);
-   })
+    channels: group.channels.filter((channel) => {
+     enqueueStreamProbe(channel.streamManifestUrl);
+     return !isStreamDead(channel.streamManifestUrl) && !isQuarantined(channel.streamManifestUrl);
+    })
   })).filter((group) => group.channels.length > 0);
  if (network) { const value = network.toLowerCase(); networks = networks.filter((group) => group.id === value || group.name.toLowerCase().includes(value)); }
  const take = Number.parseInt(limit || '', 10);
@@ -1840,12 +1915,13 @@ fastify.delete('/api/v1/stream-health', async () => {
  return { status: 'success', cleared };
 });
 
-// 5c. LINK DOCTOR ENDPOINTS — clients report failing links; diagnostics shows the log.
+// 5c. STREAM POLICE ENDPOINTS — clients report failing links (taken down instantly);
+// diagnostics shows the quarantine + doctor log.
 fastify.post('/api/v1/stream-report', async (request, reply) => {
  const body = (request.body || {}) as { url?: string; referer?: string; ua?: string; title?: string };
  if (!body.url || !/^https?:\/\//i.test(body.url)) return reply.code(400).send({ status: 'error', message: 'Invalid or missing url' });
- deadStreams.set(body.url, { at: Date.now(), status: 410, reason: 'client-report' });
- verifiedStreams.delete(body.url);
+ await policeLoad();
+ await policeAdd(body.url, 'client-report', { referer: body.referer, ua: body.ua, title: body.title });
  doctorCounters.reported++;
  if (redisReady) {
   try {
@@ -1855,11 +1931,12 @@ fastify.post('/api/v1/stream-report', async (request, reply) => {
   } catch {}
  }
  void runLinkDoctor();
- return { status: 'success', queued: true, message: 'Link doctor notified' };
+ return { status: 'success', queued: true, message: 'Link taken down for treatment' };
 });
 
 fastify.get('/api/v1/diagnostics', async () => {
  await doctorLoadLog();
+ await policeLoad();
  const now = Date.now();
  return {
   status: 'success',
@@ -1867,6 +1944,11 @@ fastify.get('/api/v1/diagnostics', async () => {
   uptimeSeconds: Math.round(process.uptime()),
   pool: { size: (await EpicPool.load()).length, max: EPIC_POOL_MAX },
   dead: { count: [...deadStreams.keys()].filter((u) => deadStreamState(u)).length, ttlSeconds: Math.round(DEAD_STREAM_TTL_MS / 1000) },
+  police: {
+   quarantined: policeQuarantine.size,
+   max: POLICE_MAX,
+   entries: [...policeQuarantine.values()].slice(0, 30).map((q) => ({ url: q.url, reason: q.reason, attempts: q.attempts, ageSeconds: Math.round((now - q.at) / 1000) }))
+  },
   counters: doctorCounters,
   log: doctorLog
  };
@@ -2005,10 +2087,10 @@ fastify.get('/api/v1/epic-scan', async (request, reply) => {
  userAgent: entry.userAgent || '',
  referer: entry.referer || ''
  })) });
- if (!refresh) {
- const pooled = await loadEpicEntries(maxMatches * 3);
- if (pooled.length > 0) return renderEpic(pooled.slice(0, maxMatches), 'pool');
- }
+  if (!refresh) {
+  const pooled = (await loadEpicEntries(maxMatches * 3)).filter((entry) => !isQuarantined(entry.url) && !isStreamDead(entry.url));
+  if (pooled.length > 0) return renderEpic(pooled.slice(0, maxMatches), 'pool');
+  }
  const entries = await EpicSportScraper.scrape(maxMatches);
  if (entries.length > 0) await EpicPool.merge(entries);
  return renderEpic(entries, 'live');
@@ -2100,8 +2182,8 @@ fastify.get('/api/v1/empire', async (request, reply) => {
  if (addedByCat[cat] >= perCategoryCap) { if (CHANNEL_CATEGORIES.every((key) => addedByCat[key] >= perCategoryCap)) break; continue; }
  if (!ScrapeEngine.isPlayable(entry) || seen.has(entry.url)) continue;
  seen.add(entry.url);
- if (query && !`${entry.title} ${entry.group}`.toLowerCase().includes(query)) continue;
-  if (isStreamDead(entry.url)) continue;
+  if (query && !`${entry.title} ${entry.group}`.toLowerCase().includes(query)) continue;
+   if (isStreamDead(entry.url) || isQuarantined(entry.url)) continue;
   const sportsNetwork = cat === 'SPORTS' ? matchOfficialNetwork(entry.title) : undefined;
   parts.push({
   id: `empire-ch-${seen.size}`,
@@ -2140,7 +2222,7 @@ fastify.get('/api/v1/empire', async (request, reply) => {
   }
   }
  for (const [index, entry] of epicEntries.entries()) {
- if (!entry.url || isStreamDead(entry.url)) continue;
+ if (!entry.url || isStreamDead(entry.url) || isQuarantined(entry.url)) continue;
  const label = /play\.php\?id=|tolive\//i.test(entry.url) ? 'Player Link' : /\.mpd(\?|$)/i.test(entry.url) ? 'Decrypted DASH' : /\.m3u8(\?|$)/i.test(entry.url) ? 'Decrypted HLS' : 'Stream';
  parts.push({
  id: `empire-epic-${index}`,
