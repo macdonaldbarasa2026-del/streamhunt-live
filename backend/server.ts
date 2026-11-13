@@ -391,12 +391,22 @@ class EpicSportScraper {
   return { url, title: 'EpicSport Stream', logo: '', group: 'EpicSport', tvgId: '', country: '', userAgent, referer };
  }
 
- private static isStreamUrl(url: string): boolean {
-  const value = url.toLowerCase();
-  if (!/^https?:\/\//.test(value)) return false;
-  if (/\.(jpg|jpeg|png|gif|css|js|woff2?|ttf|svg)(\?|$)/.test(value)) return false;
-  return /\.m3u8(\?|$)|\.mpd(\?|$)|\.mp4(\?|$)|\/play\.php\?id=|\/tolive\//.test(value);
- }
+  private static isStreamUrl(url: string): boolean {
+   const value = url.toLowerCase();
+   if (!/^https?:\/\//.test(value)) return false;
+   if (/\.(jpg|jpeg|png|gif|css|js|woff2?|ttf|svg)(\?|$)/.test(value)) return false;
+   return /\.m3u8(\?|$)|\.mpd(\?|$)|\.mp4(\?|$)/.test(value);
+  }
+
+  // Player-wrapper pages (durbinlive tolive, moviesflixter players, *.html/*.php players)
+  // must be RECURSED into, never listed as playable streams.
+  private static isEmbedUrl(url: string): boolean {
+   const value = url.toLowerCase();
+   if (!/^https?:\/\//.test(value)) return false;
+   if (/\.m3u8(\?|$)|\.mpd(\?|$)|\.mp4(\?|$)/.test(value)) return false;
+   if (value.includes('/tolive/play.php?id=') || /\/play\.php\?id=/.test(value)) return true;
+   return /\.html?(\?|$)|\.php(\?|$)/.test(value);
+  }
 
  // 5. EMBED PAYLOAD DECRYPTION — durbinlive-style players hide manifests in
  //    `encrypted = "<base64>"` blobs XOR-ed with `decryptionKey` (default SecureKey123!)
@@ -429,21 +439,35 @@ class EpicSportScraper {
   private static extractFromPage(html: string, pageUrl: string, depth: number, out: Map<string, PlaylistEntry>, pending: Promise<void>[] = [], visited: Set<string> = new Set()): void {
    const pageTitle = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] || '';
    const matchTitle = this.cleanMatchTitle(pageTitle);
-   const grab = (raw: string, clearkey = '') => {
-   const entry = this.parsePipedStream(raw, pageUrl);
-   if (entry) {
-   if (matchTitle && entry.title === 'EpicSport Stream') entry.title = matchTitle;
-   if (clearkey && !entry.clearkey) entry.clearkey = clearkey;
-   if (!out.has(entry.url)) out.set(entry.url, entry);
+   const recurseEmbed = (embedUrl: string, embedDepth: number) => {
+   const clean = embedUrl.replace(/&amp;/g, '&');
+   if (!visited.has(clean) && out.size < 25) {
+    visited.add(clean);
+    pending.push(this.fetchDocument(clean, pageUrl)
+     .then((embedHtml) => this.extractFromPage(embedHtml, clean, embedDepth + 1, out, pending, visited))
+     .catch(() => {}));
    }
    };
-  const scan = (text: string, clearkey = '') => {
-  let m: RegExpExecArray | null;
-  const onclick = /changeIframe\('([^']+)'\)/gi;
-  while ((m = onclick.exec(text)) !== null) grab(m[1], clearkey);
+   const grab = (raw: string, clearkey = '') => {
+    const entry = this.parsePipedStream(raw, pageUrl);
+    if (entry) {
+    if (matchTitle && entry.title === 'EpicSport Stream') entry.title = matchTitle;
+    if (clearkey && !entry.clearkey) entry.clearkey = clearkey;
+    if (!out.has(entry.url)) out.set(entry.url, entry);
+    }
+    };
+   const grabOrRecurse = (raw: string, clearkey = '') => {
+   const candidate = raw.replace(/&amp;/g, '&');
+   if (this.isEmbedUrl(candidate)) { recurseEmbed(candidate, depth); return; }
+   grab(raw, clearkey);
+   };
+   const scan = (text: string, clearkey = '') => {
+   let m: RegExpExecArray | null;
+   const onclick = /changeIframe\('([^']+)'\)/gi;
+   while ((m = onclick.exec(text)) !== null) grabOrRecurse(m[1], clearkey);
 
-  const srcAttr = /(?:data-src|src)\s*=\s*["']([^"']+)["']/gi;
-  while ((m = srcAttr.exec(text)) !== null) grab(m[1], clearkey);
+   const srcAttr = /(?:data-src|src)\s*=\s*["']([^"']+)["']/gi;
+   while ((m = srcAttr.exec(text)) !== null) grabOrRecurse(m[1], clearkey);
 
   const rawRegex = /https?:\/\/[^\s"'<>|]+\.m3u8(?:\?[^\s"'<>|]*)?/gi;
   while ((m = rawRegex.exec(text)) !== null) grab(m[0], clearkey);
@@ -469,18 +493,10 @@ class EpicSportScraper {
    }
   } catch (e) { console.warn(`[EPIC] deep harvest failed for ${pageUrl}: ${e}`); }
 
-  if (depth < 1) {
+  if (depth < 2) {
   const embedRegex = /(?:changeIframe\(|(?:data-src|src)\s*=\s*["'])\s*(https?:\/\/[^"'\s)]+\.(?:html|php)[^"'\s)]*)/gi;
   let m: RegExpExecArray | null;
-  while ((m = embedRegex.exec(html)) !== null) {
-  const embedUrl = m[1].replace(/&amp;/g, '&');
-  if (visited.has(embedUrl) || out.size >= 25) continue;
-  visited.add(embedUrl);
-  const embedTask = this.fetchDocument(embedUrl, pageUrl)
-  .then((embedHtml) => this.extractFromPage(embedHtml, embedUrl, depth + 1, out, pending, visited))
-  .catch(() => {});
-  pending.push(embedTask);
-  }
+  while ((m = embedRegex.exec(html)) !== null) recurseEmbed(m[1], depth);
   }
  }
 
@@ -945,7 +961,7 @@ async function mergeEpicServers(events: SportsEvent[]): Promise<void> {
    if (Array.isArray(parsed)) epicEntries = parsed;
   } else {
    void EpicSportScraper.scrape(12)
-   .then((found) => { if (found.length) return cacheSet('epic:scan:12', JSON.stringify(found), 900); })
+   .then((found) => { if (found.length) return cacheSet('epic:scan:12', JSON.stringify(found), 300); })
    .catch(() => {});
   }
  } catch { return; }
@@ -1886,7 +1902,7 @@ fastify.get('/api/v1/empire', async (request, reply) => {
   epicEntries = JSON.parse(cachedEpic) as PlaylistEntry[];
   } else {
   void EpicSportScraper.scrape(12)
-  .then((found) => { if (found.length) return cacheSet('epic:scan:12', JSON.stringify(found), 600); })
+  .then((found) => { if (found.length) return cacheSet('epic:scan:12', JSON.stringify(found), 300); })
   .catch(() => {});
   console.log('[Empire] EpicSport cache empty — scanning in background, catalog channels served now');
   }
@@ -1950,7 +1966,7 @@ const start = async () => {
  // always have server options even if the app has been idle for a while.
  const epicWarmTimer = setInterval(() => {
   EpicSportScraper.scrape(12)
-  .then((found) => { if (found.length) return cacheSet('epic:scan:12', JSON.stringify(found), 900); })
+  .then((found) => { if (found.length) return cacheSet('epic:scan:12', JSON.stringify(found), 300); })
   .catch(() => {});
  }, 5 * 60 * 1000);
  epicWarmTimer.unref();

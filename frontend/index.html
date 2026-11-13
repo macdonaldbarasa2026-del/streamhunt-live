@@ -1169,8 +1169,10 @@ document.body.addEventListener('click', (e) => {
   }
   const card = e.target.closest('.card:not(.skeleton)');
   if (!card || !card.dataset.url) return;
-  const { TV, SPORTS, MUSIC } = state.empire;
-  const item = [...TV, ...SPORTS, ...MUSIC].find((i) => i.streamManifestUrl === card.dataset.url);
+  const byUrl = (list) => (list || []).find((i) => i.streamManifestUrl === card.dataset.url);
+  const item = byUrl(state.empire.TV) || byUrl(state.empire.SPORTS) || byUrl(state.empire.MUSIC)
+    || byUrl(state.empire.MOVIES) || byUrl(state.empire.SERIES) || byUrl(state.empire.KIDS)
+    || byUrl(state.empire.NEWS) || byUrl(state.empire.DOCS) || byUrl(state.tvItems);
   if (item) openPlayer(item);
 });
 
