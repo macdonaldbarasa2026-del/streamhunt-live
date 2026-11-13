@@ -88,12 +88,16 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 /* search bar upgrade */
 .searchbar {
   display: none; align-items: center; gap: 8px;
-  margin: 8px 16px 0; padding: 0 14px;
+  /* clear the fixed appbar — without this offset the expanded bar renders
+     underneath the header, invisible to the user */
+  margin: calc(var(--appbar-h) + env(safe-area-inset-top)) 16px 0;
+  padding: 0 14px;
   height: 46px; border-radius: 14px;
   background: var(--surface-2);
   border: 1px solid rgba(109,92,255,.3);
   box-shadow: 0 4px 16px rgba(109,92,255,.12);
   transition: border-color .2s;
+  position: relative; z-index: 55;
 }
 .searchbar:focus-within { border-color: rgba(109,92,255,.7); }
 
@@ -1733,6 +1737,16 @@ document.body.addEventListener('click', (e) => {
   watchNetworkChanges();
 
   setInterval(() => { loadMatches().then(renderAll); }, 90000);
+
+  // Automatic refresh on return: whenever the user comes back to the app
+  // (phone was backgrounded/slept), silently pull fresh links + matches so
+  // nothing is stale. Skipped while a stream is playing so playback never
+  // gets interrupted.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (el.modal.classList.contains('active')) return;
+    Promise.all([loadEmpire(), loadMatches()]).then(renderAll).catch(() => {});
+  });
 
   // Lazy-load: the backend harvests EpicSport links non-stop into its pool —
   // quietly re-pull the feed so new working links appear without a manual refresh.
