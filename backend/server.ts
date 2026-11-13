@@ -14,7 +14,9 @@ import { deepHarvest, type HarvestedStream } from './deep-scraper';
 
 // --- CONFIGURATION ---
 const PORT = Number(process.env.PORT || 3000);
-const TCP_PORT = Number(process.env.TCP_PORT || 3001); // New TCP Port
+// Render reserves port 10000 for its own proxy — never bind TCP there.
+const rawTcpPort = Number(process.env.TCP_PORT || 3001);
+const TCP_PORT = process.env.RENDER_EXTERNAL_URL && rawTcpPort === 10000 ? 30001 : rawTcpPort;
 const STREAMS_PER_CATEGORY = Number(process.env.STREAMS_PER_CATEGORY || 120);
 const CATALOG_TTL_MS = Number(process.env.CATALOG_TTL_MS || 5 * 60 * 1000);
 const SHADOW_TTL_MS = Number(process.env.SHADOW_TTL_MS || 2 * 60 * 1000); // 2 mins for shadow data
