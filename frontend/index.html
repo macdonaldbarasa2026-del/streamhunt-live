@@ -278,6 +278,32 @@ main.view.active { display: block; }
   animation: spin .8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- COUNTDOWN (pre-play) ---------- */
+.countdown {
+  position: absolute; inset: 0; z-index: 6; display: none;
+  flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  background: rgba(4,6,12,.88); backdrop-filter: blur(6px);
+  text-align: center; padding: 16px;
+}
+.countdown.show { display: flex; }
+.countdown .c-title {
+  font-size: 15px; font-weight: 800; max-width: 90%;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.countdown .c-label { font-size: 12px; color: var(--text-dim); }
+.countdown .c-num {
+  font-size: 58px; font-weight: 800; line-height: 1;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.countdown .c-skip {
+  margin-top: 6px; padding: 10px 22px; border-radius: 12px;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #fff; font-size: 14px; font-weight: 800; letter-spacing: .3px;
+  box-shadow: 0 8px 22px rgba(109,92,255,.4);
+}
+.countdown .c-skip:active { transform: scale(.94); }
 .sheet-info { padding: 14px 16px; display: flex; align-items: center; gap: 10px; }
 .sheet-info .meta { flex: 1; min-width: 0; }
 .sheet-info .meta b { display: block; font-size: 15px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -500,6 +526,12 @@ main.view.active { display: block; }
     <div class="player-wrap">
       <video id="mainVideo" controls playsinline></video>
       <div class="spinner" id="playerSpinner"></div>
+      <div class="countdown" id="countdownOverlay" aria-hidden="true">
+        <div class="c-title" id="countdownTitle">Loading…</div>
+        <div class="c-label">Preparing your stream — starts in</div>
+        <div class="c-num" id="countdownNum">5</div>
+        <button class="c-skip" id="countdownSkip">▶ Watch now</button>
+      </div>
     </div>
     <div class="sheet-info">
       <div class="meta">
@@ -579,6 +611,7 @@ const state = {
   sourceAttempts: [],
   sourceIndex: 0,
   stallTimer: null,
+  countdownTimer: null,
   cycleCount: 0,
   reportedUrls: new Set()
 };
@@ -1129,7 +1162,8 @@ async function rebuildQueue() {
   const current = state.queue[state.queueIndex] || state.queue[0];
   if (current && current.title) {
     const wanted = String(current.title).toLowerCase();
-    const sameChannel = fresh([...state.empire.SPORTS, ...state.empire.TV, ...state.empire.MUSIC]).find((i) => String(i.title || '').toLowerCase() === wanted);
+    const everyBucket = [...state.empire.SPORTS, ...state.empire.TV, ...state.empire.MUSIC, ...state.empire.MOVIES, ...state.empire.SERIES, ...state.empire.KIDS, ...state.empire.NEWS, ...state.empire.DOCS, ...(state.tvItems || [])];
+    const sameChannel = fresh(everyBucket).find((i) => String(i.title || '').toLowerCase() === wanted);
     if (sameChannel) { state.queue = [sameChannel]; state.queueIndex = 0; return true; }
   }
   return false;
@@ -1155,6 +1189,41 @@ async function handleStreamFailure() {
   showToast('All sources failed. Tap ⟳ to force a fresh scan.', 'error');
 }
 
+// ---------- COUNTDOWN (5s pre-play display) ----------
+function stopCountdown() {
+  if (state.countdownTimer) { clearInterval(state.countdownTimer); state.countdownTimer = null; }
+  const overlay = document.getElementById('countdownOverlay');
+  if (overlay) overlay.classList.remove('show');
+}
+
+function beginPlayback() {
+  playQueueItem();
+}
+
+function startCountdown(seconds = 5) {
+  stopCountdown();
+  const overlay = document.getElementById('countdownOverlay');
+  const num = document.getElementById('countdownNum');
+  const titleEl = document.getElementById('countdownTitle');
+  const current = state.queue[state.queueIndex];
+  titleEl.textContent = state.queueMeta ? state.queueMeta.name : (current && current.title) || 'Live Stream';
+  num.textContent = String(seconds);
+  overlay.classList.add('show');
+  overlay.setAttribute('aria-hidden', 'false');
+  el.spinner.style.display = 'none';
+  let remaining = seconds;
+  state.countdownTimer = setInterval(() => {
+    remaining -= 1;
+    if (remaining <= 0) { stopCountdown(); beginPlayback(); return; }
+    num.textContent = String(remaining);
+  }, 1000);
+}
+
+document.getElementById('countdownSkip').addEventListener('click', () => {
+  stopCountdown();
+  beginPlayback();
+});
+
 function openPlayer(item) {
   if (!item || !item.streamManifestUrl) { showToast('No playable stream found.', 'error'); return; }
   state.queue = [item];
@@ -1164,8 +1233,7 @@ function openPlayer(item) {
   el.modal.classList.add('active');
   el.modal.setAttribute('aria-hidden', 'false');
   document.body.style.overflow = 'hidden';
-  el.spinner.style.display = 'grid';
-  playQueueItem();
+  startCountdown(5);
 }
 
 function streamsFromMatch(match) {
@@ -1200,14 +1268,14 @@ function openMatch(match) {
   el.modal.classList.add('active');
   el.modal.setAttribute('aria-hidden', 'false');
   document.body.style.overflow = 'hidden';
-  el.spinner.style.display = 'grid';
-  playQueueItem();
+  startCountdown(5);
 }
 
 function closeModal() {
   el.modal.classList.remove('active');
   el.modal.setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
+  stopCountdown();
   resetVideo();
   state.queue = [];
   state.queueIndex = 0;
