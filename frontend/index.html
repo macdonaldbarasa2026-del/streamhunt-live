@@ -682,7 +682,6 @@ main.view.active { display: block; }
         <div class="c-label">Preparing your stream — starts in</div>
         <div class="c-num" id="countdownNum">5</div>
         <div class="ad-slot" id="playerAdSlot"></div>
-        <button class="c-skip" id="countdownSkip">▶ Watch now</button>
       </div>
     </div>
     <div class="sheet-info">
@@ -1588,10 +1587,13 @@ function startCountdown(seconds = 5) {
   }, 1000);
 }
 
-document.getElementById('countdownSkip').addEventListener('click', () => {
-  stopCountdown();
-  beginPlayback();
-});
+const skipBtn = document.getElementById('countdownSkip');
+if (skipBtn) {
+  skipBtn.addEventListener('click', () => {
+    stopCountdown();
+    beginPlayback();
+  });
+}
 
 function openPlayer(item) {
   if (!item || !item.streamManifestUrl) { showToast('No playable stream found.', 'error'); return; }

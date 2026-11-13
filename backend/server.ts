@@ -317,8 +317,8 @@ class EpicSportScraper {
  private static readonly UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
  // Verified mirror network: epicsport.me (Jtoken-protected) + server-rendered mirrors
  private static readonly GATEWAY = 'https://epicsport.me';
- private static readonly MIRRORS = ['https://epicsport.live', 'http://ww19.epicsport.me', 'https://epic-sports.live'];
- private static readonly CATEGORY_PATHS = ['', 'football', 'cricket', 'basketball'];
+ private static readonly MIRRORS = ['https://epicsport.live', 'http://ww19.epicsport.me', 'https://epic-sports.live', 'https://vipleague.im'];
+ private static readonly CATEGORY_PATHS = ['', 'football', 'soccer', 'cricket', 'basketball', 'live'];
 
  private static cookieHeader(): string {
   return [...this.cookieJar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
@@ -389,9 +389,9 @@ class EpicSportScraper {
  private static matchLinks(html: string, base: string): Set<string> {
   const found = new Set<string>();
   const patterns = [
-  /location\.href\s*=\s*'(play\.php\/[^']+)'/gi,
-  /href\s*=\s*"(play\.php\/[^"]+)"/gi,
-  /"(play\.php\/[^"']+)"/gi
+  /location\.href\s*=\s*'((?:play\.php|\/play\.php)[^']+)'/gi,
+  /href\s*=\s*"((?:play\.php|\/play\.php)[^"]+)"/gi,
+  /"((?:play\.php|\/play\.php)[^"']+)"/gi
   ];
   for (const pattern of patterns) {
   let m: RegExpExecArray | null;
@@ -564,7 +564,10 @@ class EpicSportScraper {
  this.extractFromPage(html, playUrl, 0, harvested, pending);
  } catch {}
  }));
- await Promise.all(pending);
+ while (pending.length > 0) {
+  const current = pending.splice(0, pending.length);
+  await Promise.all(current);
+ }
  await new Promise((r) => setTimeout(r, 500));
  for (const entry of harvested.values()) results.push(entry);
   if (results.length > 0) break;
