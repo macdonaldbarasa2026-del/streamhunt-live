@@ -16,7 +16,7 @@ services:
       - key: REDIS_URL
         sync: false
       - key: TCP_PORT
-        value: "10000"       # internal only on Render; HTTP is the public path
+        value: "30001"       # internal only on Render (10000 is reserved by Render); HTTP is the public path
       - key: STREAMS_PER_CATEGORY
         value: "120"
       - key: AGGRESSIVE_MODE

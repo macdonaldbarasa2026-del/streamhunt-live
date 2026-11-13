@@ -1162,9 +1162,17 @@ class TcpSocketEngine {
  });
  });
 
- this.tcpServer.listen(TCP_PORT, '0.0.0.0', () => {
- console.log(`[TCP] StreamHunt TCP Engine listening on port ${TCP_PORT}`);
- });
+  // A TCP bind failure (e.g. port reserved by the host platform) must never
+  // take down the HTTP server — log it and keep the TCP engine disabled.
+  this.tcpServer.on('error', (err) => {
+  console.error(`[TCP] Engine disabled: ${err.message}`);
+  this.tcpServer = null;
+  this.clients.clear();
+  });
+
+  this.tcpServer.listen(TCP_PORT, '0.0.0.0', () => {
+  console.log(`[TCP] StreamHunt TCP Engine listening on port ${TCP_PORT}`);
+  });
  }
 
  private static async broadcastLive(): Promise<void> {
@@ -1917,7 +1925,7 @@ const start = async () => {
  // Avoid starting listeners when this module is imported by another file.
  if (require.main !== module) return;
  try {
- TcpSocketEngine.start();
+ TcpSocketEngine.start().catch((e) => console.warn(`[TCP] Engine skipped: ${e}`));
  await fastify.listen({ port: PORT, host: '0.0.0.0' });
  console.log(`StreamHunt v5+ (TCP + Brutal) aggregation backend running`);
   console.log(`HTTP: ${PORT}, TCP: ${TCP_PORT}`);
