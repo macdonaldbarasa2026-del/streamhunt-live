@@ -49,9 +49,20 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
 }
-.brand { display: flex; align-items: center; gap: 9px; font-weight: 800; font-size: 17px; letter-spacing: .2px; }
-.brand svg { width: 30px; height: 30px; flex: none; }
-.brand .beta { font-size: 9px; font-weight: 700; color: var(--accent-2); border: 1px solid var(--accent-2); border-radius: 4px; padding: 1px 4px; margin-left: 2px; }
+.brand { display: flex; align-items: center; gap: 8px; text-decoration: none; }
+.brand svg { width: 32px; height: 32px; flex: none; filter: drop-shadow(0 2px 8px rgba(109,92,255,.5)); }
+.brand-text {
+  font-size: 18px; font-weight: 900; font-style: italic; letter-spacing: -.3px;
+  background: linear-gradient(110deg, #fff 0%, rgba(0,194,255,.95) 60%, #a78fff 100%);
+  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  background-clip: text; line-height: 1;
+}
+.brand .beta {
+  font-size: 8px; font-weight: 800; letter-spacing: .6px; text-transform: uppercase;
+  color: #0a0e1a; background: linear-gradient(90deg, var(--accent-2), #a78fff);
+  border: none; border-radius: 4px; padding: 2px 5px; margin-left: 1px;
+  font-style: normal; -webkit-text-fill-color: #0a0e1a;
+}
 .appbar .spacer { flex: 1; }
 .icon-btn {
   width: 38px; height: 38px; border-radius: 12px;
@@ -62,19 +73,36 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 }
 .icon-btn:active { transform: scale(.92); }
 .icon-btn svg { width: 19px; height: 19px; }
-
-/* ---------- SEARCH BAR ---------- */
+/* search button special style */
+#searchToggle {
+  width: auto; padding: 0 12px; gap: 6px; display: flex; align-items: center;
+  border-radius: 20px;
+  background: linear-gradient(135deg, rgba(109,92,255,.18), rgba(0,194,255,.12));
+  border: 1px solid rgba(109,92,255,.4);
+  color: var(--text); font-size: 12px; font-weight: 600; letter-spacing: .2px;
+  box-shadow: 0 2px 10px rgba(109,92,255,.2);
+  transition: .2s;
+}
+#searchToggle:active { transform: scale(.94); box-shadow: 0 1px 4px rgba(109,92,255,.15); }
+#searchToggle svg { width: 15px; height: 15px; color: var(--accent-2); flex: none; }
+/* search bar upgrade */
 .searchbar {
   display: none; align-items: center; gap: 8px;
-  margin: 8px 16px 0; padding: 0 12px;
-  height: 44px; border-radius: 12px;
-  background: var(--surface); border: 1px solid var(--border);
+  margin: 8px 16px 0; padding: 0 14px;
+  height: 46px; border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid rgba(109,92,255,.3);
+  box-shadow: 0 4px 16px rgba(109,92,255,.12);
+  transition: border-color .2s;
 }
+.searchbar:focus-within { border-color: rgba(109,92,255,.7); }
+
+/* ---------- SEARCH BAR ---------- */
 .searchbar.show { display: flex; }
-.searchbar svg { width: 18px; height: 18px; color: var(--text-dim); flex: none; }
+.searchbar svg { width: 18px; height: 18px; color: var(--accent-2); flex: none; }
 .searchbar input {
   flex: 1; background: none; border: none; outline: none;
-  color: var(--text); font-size: 15px;
+  color: var(--text); font-size: 15px; font-weight: 500;
 }
 .searchbar input::placeholder { color: var(--text-dim); }
 
@@ -85,74 +113,65 @@ main.view.active { display: block; }
 .view-head h1 { font-size: 22px; font-weight: 800; }
 .view-head p { color: var(--text-dim); font-size: 13px; margin-top: 3px; }
 
-/* ---------- HERO (Home) — Pro redesign ---------- */
+/* ---------- HERO (Home) — compact pro ---------- */
 .hero {
-  margin: 8px 16px 18px;
-  padding: 24px 20px 20px;
-  border-radius: 24px;
+  margin: 8px 16px 14px;
+  padding: 14px 18px 14px;
+  border-radius: 20px;
   background:
-    linear-gradient(135deg, rgba(109,92,255,.28) 0%, rgba(0,194,255,.12) 60%, rgba(255,77,109,.08) 100%),
+    linear-gradient(135deg, rgba(109,92,255,.26) 0%, rgba(0,194,255,.10) 60%, rgba(255,77,109,.07) 100%),
     var(--surface);
-  border: 1px solid rgba(109,92,255,.35);
-  box-shadow: 0 8px 32px rgba(109,92,255,.18), 0 1px 0 rgba(255,255,255,.04) inset;
+  border: 1px solid rgba(109,92,255,.32);
+  box-shadow: 0 6px 24px rgba(109,92,255,.16), 0 1px 0 rgba(255,255,255,.04) inset;
   overflow: hidden; position: relative;
+  display: flex; align-items: center;
 }
 .hero::before {
-  content: ''; position: absolute; left: -60px; bottom: -60px;
-  width: 200px; height: 200px; border-radius: 50%;
-  background: radial-gradient(circle, rgba(109,92,255,.2), transparent 70%);
-  pointer-events: none; animation: heroOrb 6s ease-in-out infinite alternate;
+  content: ''; position: absolute; right: -30px; top: -40px;
+  width: 160px; height: 160px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(0,194,255,.18), transparent 70%);
+  pointer-events: none; animation: heroOrb 8s ease-in-out infinite alternate;
 }
 .hero::after {
-  content: ''; position: absolute; right: -30px; top: -30px;
-  width: 180px; height: 180px; border-radius: 50%;
-  background: radial-gradient(circle, rgba(0,194,255,.22), transparent 70%);
-  pointer-events: none; animation: heroOrb 8s ease-in-out infinite alternate-reverse;
+  content: ''; position: absolute; left: -40px; bottom: -40px;
+  width: 140px; height: 140px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(109,92,255,.15), transparent 70%);
+  pointer-events: none; animation: heroOrb 6s ease-in-out infinite alternate-reverse;
 }
 @keyframes heroOrb {
-  from { transform: scale(1) translate(0,0); }
-  to   { transform: scale(1.18) translate(10px,-10px); }
+  from { transform: scale(1); }
+  to   { transform: scale(1.2); }
 }
-.hero-badge {
-  display: inline-flex; align-items: center; gap: 5px;
-  font-size: 10px; font-weight: 700; letter-spacing: .9px; text-transform: uppercase;
-  color: var(--live); border: 1px solid rgba(255,77,109,.4);
-  background: rgba(255,77,109,.12); border-radius: 20px;
-  padding: 3px 9px; margin-bottom: 10px;
-}
-.hero-badge .dot {
-  width: 6px; height: 6px; border-radius: 50%; background: var(--live);
-  animation: heropulse 1.4s ease-in-out infinite;
-}
-@keyframes heropulse {
-  0%,100% { opacity: 1; transform: scale(1); }
-  50%      { opacity: .5; transform: scale(.7); }
-}
-.hero h2 {
-  font-size: 22px; font-weight: 900; line-height: 1.22;
-  background: linear-gradient(90deg, #fff 0%, rgba(0,194,255,.9) 100%);
+.hero-name {
+  font-size: 26px; font-weight: 900; font-style: italic;
+  letter-spacing: -.5px; line-height: 1;
+  background: linear-gradient(110deg, #fff 0%, rgba(0,194,255,.95) 55%, #a78fff 100%);
   -webkit-background-clip: text; -webkit-text-fill-color: transparent;
   background-clip: text;
+  flex: 1; position: relative; z-index: 1;
 }
-.hero p { color: var(--text-dim); font-size: 13px; margin-top: 7px; max-width: 32ch; line-height: 1.55; }
-.hero-divider {
-  height: 1px;
-  background: linear-gradient(90deg, rgba(109,92,255,.4), rgba(0,194,255,.2), transparent);
-  margin: 16px 0;
+.hero-stats {
+  display: flex; gap: 0; position: relative; z-index: 1;
 }
-.hero .stats { display: flex; gap: 0; margin-top: 0; }
-.hero .stat { flex: 1; text-align: center; position: relative; }
-.hero .stat + .stat::before {
+.hero-stats .stat { text-align: center; padding: 0 12px; position: relative; }
+.hero-stats .stat + .stat::before {
   content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
-  width: 1px; height: 60%; background: var(--border);
+  width: 1px; height: 55%; background: rgba(255,255,255,.1);
 }
-.hero .stat b {
-  font-size: 20px; font-weight: 900; display: block;
+.hero-stats .stat b {
+  font-size: 17px; font-weight: 900; display: block;
   background: linear-gradient(135deg, var(--accent-2), #a78fff);
   -webkit-background-clip: text; -webkit-text-fill-color: transparent;
   background-clip: text;
 }
-.hero .stat span { font-size: 10px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .7px; margin-top: 2px; display: block; }
+.hero-stats .stat span {
+  font-size: 9px; color: var(--text-dim);
+  text-transform: uppercase; letter-spacing: .7px; margin-top: 1px; display: block;
+}
+/* legacy fallback */
+.hero .stats { display: none; }
+.hero-badge { display: none; }
+.hero-divider { display: none; }
 
 /* ---------- RAILS ---------- */
 .rail { margin-bottom: 22px; }
@@ -458,11 +477,12 @@ main.view.active { display: block; }
       <rect width="64" height="64" rx="16" fill="url(#lg)"/>
       <path d="M26 18l20 14-20 14z" fill="#fff"/>
     </svg>
-    <span>StreamHunt</span><span class="beta">PRO</span>
+    <span class="brand-text">StreamHunt</span><span class="beta">PRO</span>
   </div>
   <div class="spacer"></div>
   <button class="icon-btn" id="searchToggle" aria-label="Toggle search">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <span>Search</span>
   </button>
 </header>
 
@@ -474,11 +494,8 @@ main.view.active { display: block; }
 <!-- HOME -->
 <main class="view active" id="view-home">
   <div class="hero">
-    <div class="hero-badge"><span class="dot"></span>Streaming Now</div>
-    <h2>Everything live,<br>in one place.</h2>
-    <p>Channels, sports &amp; music — decrypted and ready to play.</p>
-    <div class="hero-divider"></div>
-    <div class="stats">
+    <span class="hero-name">StreamHunt</span>
+    <div class="hero-stats">
       <div class="stat"><b id="statChannels">–</b><span>Channels</span></div>
       <div class="stat"><b id="statSports">–</b><span>Sports</span></div>
       <div class="stat"><b id="statMusic">–</b><span>Music</span></div>
@@ -1168,25 +1185,26 @@ function playbackAttempts(item) {
   const src = item.streamManifestUrl || '';
   const isHls = /\.m3u8(\?|$)|mpegurl/i.test(src);
   const attempts = [];
-  // On an HTTPS page a raw http:// stream is mixed content: Chrome blocks it
-  // (or drops the padlock). Route those attempts through the server proxy
-  // instead — same URLs, same fallback count, all TLS to the browser.
+  // On an HTTPS page a raw http:// stream is mixed content: Chrome blocks it,
+  // so those attempts must go through the server proxy. HTTPS sources however
+  // play direct first — the browser pulls segments straight from the source,
+  // keeping video bytes off the server (which also relays everyone else).
+  // If the source needs referer/UA tricks or blocks CORS, we fail over to the
+  // proxied attempts below, exactly as before.
   const securePage = location.protocol === 'https:';
   const rawInsecure = /^http:\/\//i.test(src);
+  const canDirect = !rawInsecure || !securePage;
   if (isHls) {
+    if (canDirect) attempts.push({ src, hls: true });
     attempts.push({ src: `${proxyStreamUrl(src, item)}&_r=${++state.playNonce}`, hls: true });
     if (item.referer || item.userAgent) attempts.push({ src: `${proxyStreamUrl(src)}&_r=${++state.playNonce}`, hls: true });
-    if (securePage && rawInsecure) {
-      attempts.push({ src: proxyStreamUrl(src), hls: true });
-    } else {
-      attempts.push({ src, hls: true });
-    }
-  } else if (securePage && rawInsecure) {
-    attempts.push({ src: `${proxyStreamUrl(src, item)}&_r=${++state.playNonce}`, hls: false });
-    attempts.push({ src: `${proxyStreamUrl(src)}&_r=${++state.playNonce}`, hls: false });
-  } else {
+    if (!canDirect) attempts.push({ src: proxyStreamUrl(src), hls: true });
+  } else if (canDirect) {
     attempts.push({ src, hls: false });
     attempts.push({ src: `${proxyStreamUrl(src, item)}&_r=${++state.playNonce}`, hls: false });
+  } else {
+    attempts.push({ src: `${proxyStreamUrl(src, item)}&_r=${++state.playNonce}`, hls: false });
+    attempts.push({ src: `${proxyStreamUrl(src)}&_r=${++state.playNonce}`, hls: false });
   }
   return attempts;
 }
