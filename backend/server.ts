@@ -538,7 +538,37 @@ class EpicSportScraper {
   }
 
   console.log(`[EPIC] Deep-link harvest complete: ${results.length} stream(s)`);
-  return results;
+  const working = await this.validate(results);
+  console.log(`[EPIC] Health-check: ${working.length}/${results.length} stream(s) alive`);
+  return working;
+ }
+
+ // 8. HEALTH-CHECK — probe each unique manifest once per scan so the home rail
+ //    only ever lists links that actually play. No per-open connections.
+ static async validate(entries: PlaylistEntry[]): Promise<PlaylistEntry[]> {
+  const unique = new Map<string, PlaylistEntry>();
+  for (const entry of entries) if (!unique.has(entry.url)) unique.set(entry.url, entry);
+  const list = [...unique.values()];
+  const alive: PlaylistEntry[] = [];
+  const batch = 6;
+  for (let i = 0; i < list.length; i += batch) {
+   const checks = await Promise.all(list.slice(i, i + batch).map(async (entry) => ({ entry, ok: await this.probe(entry) })));
+   for (const { entry, ok } of checks) if (ok) alive.push(entry);
+  }
+  return alive;
+ }
+
+ private static async probe(entry: PlaylistEntry): Promise<boolean> {
+  try {
+   const headers: Record<string, string> = { 'User-Agent': entry.userAgent || this.UA, 'Accept': '*/*' };
+   if (entry.referer) headers['Referer'] = entry.referer;
+   const res = await fetch(entry.url, { headers, redirect: 'follow', signal: AbortSignal.timeout(7000) });
+   if (!res.ok) return false;
+   const type = (res.headers.get('content-type') || '').toLowerCase();
+   if (type.includes('video/') || type.includes('audio/')) return true;
+   const head = (await res.text()).slice(0, 800);
+   return /#EXTM3U|#EXT-X|m3u8|\.mpd|<MPD/i.test(head);
+  } catch { return false; }
  }
 }
 
