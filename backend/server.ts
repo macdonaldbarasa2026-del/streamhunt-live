@@ -545,8 +545,7 @@ class EpicSportScraper {
 
  // 8. HEALTH-CHECK — probe each unique manifest once per scan so the home rail
  //    only ever lists links that actually play. No per-open connections.
- static async validate(entries: PlaylistEntry[]): Promise<PlaylistEntry[]> {
-  const unique = new Map<string, PlaylistEntry>();
+ static async validate(entries: PlaylistEntry[]): Promise<PlaylistEntry[]> {  const unique = new Map<string, PlaylistEntry>();
   for (const entry of entries) if (!unique.has(entry.url)) unique.set(entry.url, entry);
   const list = [...unique.values()];
   const alive: PlaylistEntry[] = [];
@@ -570,6 +569,53 @@ class EpicSportScraper {
    return /#EXTM3U|#EXT-X|m3u8|\.mpd|<MPD/i.test(head);
   } catch { return false; }
  }
+}
+
+// --- EPIC ROLLING POOL ---
+// The warm loop scrapes non-stop and MERGES every healthy link it finds into a
+// persistent pool (deduped by URL). Stale entries are re-validated each cycle
+// and dead ones pruned, so the feed grows over time and stays stable.
+type EpicPoolEntry = PlaylistEntry & { seen?: number };
+const EPIC_POOL_KEY = 'epic:pool';
+const EPIC_POOL_MAX = 200;
+const EPIC_STALE_MS = 15 * 60 * 1000;
+
+class EpicPool {
+ static async load(): Promise<EpicPoolEntry[]> {
+  try {
+   const raw = await cacheGet(EPIC_POOL_KEY);
+   const parsed = raw ? JSON.parse(raw) : [];
+   return Array.isArray(parsed) ? parsed as EpicPoolEntry[] : [];
+  } catch { return []; }
+ }
+
+ // Newest-first slice for consumers.
+ static async slice(limit = 60): Promise<EpicPoolEntry[]> {
+  const list = await this.load();
+  return list.slice(-limit).reverse();
+ }
+
+ static async merge(entries: PlaylistEntry[]): Promise<number> {
+  const now = Date.now();
+  const map = new Map<string, EpicPoolEntry>();
+  for (const entry of await this.load()) if (entry.url) map.set(entry.url, entry);
+  for (const entry of entries) if (entry.url) map.set(entry.url, { ...entry, seen: now });
+  let list = [...map.values()];
+  // Re-validate everything not seen recently; drop whatever no longer plays.
+  const stale = list.filter((e) => !e.seen || now - (e.seen || 0) > EPIC_STALE_MS);
+  if (stale.length) {
+   const alive = new Set((await EpicSportScraper.validate(stale)).map((e) => e.url));
+   list = list.filter((e) => (e.seen && now - (e.seen || 0) <= EPIC_STALE_MS) || alive.has(e.url));
+   for (const e of list) if (!e.seen || now - (e.seen || 0) > EPIC_STALE_MS) e.seen = now;
+  }
+  list = list.slice(-EPIC_POOL_MAX);
+  await cacheSet(EPIC_POOL_KEY, JSON.stringify(list), 7 * 24 * 3600);
+  return list.length;
+ }
+}
+
+async function loadEpicEntries(limit = 60): Promise<PlaylistEntry[]> {
+ try { return (await EpicPool.slice(limit)) as PlaylistEntry[]; } catch { return []; }
 }
 
 // --- PROVIDERS & CATALOG ---
@@ -985,13 +1031,10 @@ async function mergeEpicServers(events: SportsEvent[]): Promise<void> {
  if (!events.length) return;
  let epicEntries: PlaylistEntry[] = [];
  try {
-  const cachedEpic = await cacheGet('epic:scan:12');
-  if (cachedEpic) {
-   const parsed = JSON.parse(cachedEpic) as PlaylistEntry[];
-   if (Array.isArray(parsed)) epicEntries = parsed;
-  } else {
+  epicEntries = await loadEpicEntries(60);
+  if (!epicEntries.length) {
    void EpicSportScraper.scrape(12)
-   .then((found) => { if (found.length) return cacheSet('epic:scan:12', JSON.stringify(found), 300); })
+   .then((found) => { if (found.length) return EpicPool.merge(found); })
    .catch(() => {});
   }
  } catch { return; }
@@ -1768,14 +1811,7 @@ fastify.get('/api/v1/epic-scan', async (request, reply) => {
  try {
  const { limit, refresh } = request.query as { limit?: string; refresh?: string };
  const maxMatches = Math.max(1, Math.min(40, Number.parseInt(limit || '12', 10) || 12));
- const cacheKey = `epic:scan:${maxMatches}`;
- if (!refresh) {
- const cached = await cacheGet(cacheKey);
- if (cached) {
- try {
- const data = JSON.parse(cached) as PlaylistEntry[];
- if (Array.isArray(data) && data.length > 0) {
- return { status: 'success', source: 'cache', timestamp: new Date().toISOString(), count: data.length, data: data.map((entry, index) => ({
+ const renderEpic = (data: PlaylistEntry[], source: string) => ({ status: 'success', source, timestamp: new Date().toISOString(), count: data.length, data: data.map((entry, index) => ({
  id: `epic-${index}`,
  category: 'SPORTS' as const,
  title: entry.title || 'EpicSport Live',
@@ -1787,26 +1823,14 @@ fastify.get('/api/v1/epic-scan', async (request, reply) => {
  countryName: countryName(entry.country || ''),
  userAgent: entry.userAgent || '',
  referer: entry.referer || ''
- })) };
- }
- } catch {}
- }
+ })) });
+ if (!refresh) {
+ const pooled = await loadEpicEntries(maxMatches * 3);
+ if (pooled.length > 0) return renderEpic(pooled.slice(0, maxMatches), 'pool');
  }
  const entries = await EpicSportScraper.scrape(maxMatches);
- if (entries.length > 0) await cacheSet(cacheKey, JSON.stringify(entries), 600);
- return { status: 'success', source: 'live', timestamp: new Date().toISOString(), count: entries.length, data: entries.map((entry, index) => ({
- id: `epic-${index}`,
- category: 'SPORTS' as const,
- title: entry.title || 'EpicSport Live',
- description: describeEpic(entry),
- thumbnailUrl: entry.logo || '',
- streamManifestUrl: `/api/v1/proxy?url=${encodeURIComponent(entry.url)}&ref=${encodeURIComponent(entry.referer || 'https://epicsport.live/')}&ua=${encodeURIComponent(entry.userAgent || '')}`,
- isLive: true,
- country: entry.country || '',
- countryName: countryName(entry.country || ''),
- userAgent: entry.userAgent || '',
- referer: entry.referer || ''
- })) };
+ if (entries.length > 0) await EpicPool.merge(entries);
+ return renderEpic(entries, 'live');
  } catch (error) {
  console.error(error);
  reply.code(500).send({ status: 'error', message: 'EpicSport scan failed' });
@@ -1924,17 +1948,14 @@ fastify.get('/api/v1/empire', async (request, reply) => {
   try {
   let epicEntries: PlaylistEntry[] = [];
   if (epicMode === 'off') {
-  const cachedEpic = await cacheGet('epic:scan:12');
-  if (cachedEpic) epicEntries = JSON.parse(cachedEpic) as PlaylistEntry[];
+  epicEntries = await loadEpicEntries(60);
   } else {
-  const cachedEpic = epicMode === 'auto' ? await cacheGet('epic:scan:12') : null;
-  if (cachedEpic) {
-  epicEntries = JSON.parse(cachedEpic) as PlaylistEntry[];
-  } else {
+  if (epicMode === 'auto') epicEntries = await loadEpicEntries(60);
+  if (!epicEntries.length) {
   void EpicSportScraper.scrape(12)
-  .then((found) => { if (found.length) return cacheSet('epic:scan:12', JSON.stringify(found), 300); })
+  .then((found) => { if (found.length) return EpicPool.merge(found); })
   .catch(() => {});
-  console.log('[Empire] EpicSport cache empty — scanning in background, catalog channels served now');
+  console.log('[Empire] EpicSport pool empty — scanning in background, catalog channels served now');
   }
   }
  for (const [index, entry] of epicEntries.entries()) {
@@ -1992,13 +2013,22 @@ const start = async () => {
   scanCatalogInBackground().catch((error) => console.warn(`Background stream scan failed: ${error}`));
  }, Math.max(30000, Math.floor(DEAD_STREAM_TTL_MS / 2)));
  streamScanTimer.unref();
- // Always-warm EpicSport cache: keeps decrypted deep-links ready so events
- // always have server options even if the app has been idle for a while.
- const epicWarmTimer = setInterval(() => {
-  EpicSportScraper.scrape(12)
-  .then((found) => { if (found.length) return cacheSet('epic:scan:12', JSON.stringify(found), 300); })
-  .catch(() => {});
- }, 5 * 60 * 1000);
+ // Non-stop EpicSport harvester: every cycle scrapes, health-checks, and MERGES
+ // the results into the rolling pool — links accumulate, stale ones get pruned.
+ const epicCycle = async () => {
+  try {
+   const found = await EpicSportScraper.scrape(12);
+   if (found.length) {
+    const size = await EpicPool.merge(found);
+    console.log(`[EPIC] Pool merged -> ${size} healthy link(s)`);
+   } else {
+    await EpicPool.merge([]);
+    console.log('[EPIC] Scan empty; pool revalidated');
+   }
+  } catch (e) { console.warn(`[EPIC] Warm cycle failed: ${e}`); }
+ };
+ void epicCycle();
+ const epicWarmTimer = setInterval(epicCycle, 5 * 60 * 1000);
  epicWarmTimer.unref();
  } catch (err) {
  console.error(err);

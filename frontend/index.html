@@ -786,12 +786,22 @@ function renderHome() {
   el.matchRail.innerHTML = matches.length
     ? matches.slice(0, 12).map((m) => matchCard(m)).join('')
     : emptyState('No live matches right now', 'Fixtures appear as soon as the provider publishes them.');
-  const epicFallback = epicList.length ? epicList : SPORTS.filter((i) => !/empire-epic/i.test(i.id) && !/decrypt/i.test(i.description || ''));
-  el.epicRail.innerHTML = epicList.length
-    ? epicList.slice(0, 14).map((i) => cardHtml(i, true)).join('')
-    : epicFallback.length
-      ? epicFallback.slice(0, 14).map((i) => cardHtml(i, true)).join('')
-      : emptyState('Scanning for decrypted links…', 'Deep-linked EpicSport streams land here. Hit refresh to rescan.');
+  // Home rail: Epic decrypted links AND every other live network channel,
+  // interleaved — the source pool is bigger than Epic alone.
+  const otherLinks = SPORTS.filter((i) => !/empire-epic/i.test(i.id) && !/decrypt/i.test(i.description || ''));
+  const mixed = [];
+  const seenUrls = new Set();
+  const maxRail = 16;
+  for (let k = 0; mixed.length < maxRail && (k < epicList.length || k < otherLinks.length); k++) {
+    for (const item of [epicList[k], otherLinks[k]]) {
+      if (!item || seenUrls.has(item.streamManifestUrl) || mixed.length >= maxRail) continue;
+      seenUrls.add(item.streamManifestUrl);
+      mixed.push(item);
+    }
+  }
+  el.epicRail.innerHTML = mixed.length
+    ? mixed.map((i) => cardHtml(i, true)).join('')
+    : emptyState('Scanning for live links…', 'Working streams from EpicSport and every network land here. Hit refresh to rescan.');
   el.tvRail.innerHTML = TV.length
     ? TV.slice(0, 14).map((i) => cardHtml(i)).join('')
     : skeletons(6);
@@ -1193,6 +1203,18 @@ document.body.addEventListener('click', (e) => {
   renderAll();
 
   setInterval(() => { loadMatches().then(renderAll); }, 90000);
+
+  // Lazy-load: the backend harvests EpicSport links non-stop into its pool —
+  // quietly re-pull the feed so new working links appear without a manual refresh.
+  let lastEpicCount = (state.empire.SPORTS || []).filter((i) => /empire-epic/i.test(i.id) || /decrypt/i.test(i.description || '')).length;
+  setInterval(async () => {
+    const data = await loadEmpire();
+    if (!data || !data.length) return;
+    const epicNow = (state.empire.SPORTS || []).filter((i) => /empire-epic/i.test(i.id) || /decrypt/i.test(i.description || '')).length;
+    if (epicNow !== lastEpicCount) showToast(`+${Math.max(epicNow - lastEpicCount, 0)} new link(s) found`);
+    lastEpicCount = epicNow;
+    renderAll();
+  }, 90000);
 })();
 
 })();
