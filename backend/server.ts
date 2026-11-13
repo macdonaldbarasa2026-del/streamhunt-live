@@ -1722,6 +1722,13 @@ async function runLinkDoctor(): Promise<void> {
 
 // --- FASTIFY SERVER ---
 const fastify: FastifyInstance = Fastify({ logger: true });
+// Security headers. HSTS is only honored by browsers over HTTPS, so plain
+// HTTP / LAN usage is unaffected; over Render it forces HTTPS-only browsers.
+fastify.addHook('onSend', async (_request, reply) => {
+ reply.header('strict-transport-security', 'max-age=31536000; includeSubDomains');
+ reply.header('referrer-policy', 'strict-origin-when-cross-origin');
+ reply.header('x-content-type-options', 'nosniff');
+});
 fastify.register(fastifyStatic, { root: FRONTEND_DIR, prefix: '/' });
 
 // 1. Countries

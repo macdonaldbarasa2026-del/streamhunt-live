@@ -319,6 +319,20 @@ main.view.active { display: block; }
 }
 .stream-pill svg { width: 13px; height: 13px; }
 .stream-pill.active-stream { background: var(--accent); border-color: var(--accent); color: #fff; }
+.quality-row { display: flex; align-items: center; gap: 10px; padding: 0 16px 14px; }
+.quality-pills { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; flex: 1; min-width: 0; }
+.quality-pills::-webkit-scrollbar { display: none; }
+.quality-pill {
+  flex: none; display: flex; align-items: center; gap: 6px;
+  padding: 7px 11px; border-radius: 10px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  font-size: 12px; font-weight: 700; color: var(--text-dim);
+}
+.quality-pill.active-quality {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  border-color: var(--accent); color: #fff;
+}
+.quality-label { flex: none; font-size: 11px; font-weight: 800; color: var(--text-dim); white-space: nowrap; }
 
 /* ---------- TAB BAR ---------- */
 .tabbar {
@@ -531,18 +545,7 @@ main.view.active { display: block; }
         <div class="c-title" id="countdownTitle">Loading…</div>
         <div class="c-label">Preparing your stream — starts in</div>
         <div class="c-num" id="countdownNum">5</div>
-        <div class="ad-slot">
-          <script>
-            atOptions = {
-              'key' : 'b0e8cce0526cf14096f8579f75d101bd',
-              'format' : 'iframe',
-              'height' : 50,
-              'width' : 320,
-              'params' : {}
-            };
-          </script>
-          <script src="https://czernik.org/22/b0e8cce0526cf14096f8579f75d101bd"></script>
-        </div>
+        <div class="ad-slot" id="playerAdSlot"></div>
         <button class="c-skip" id="countdownSkip">▶ Watch now</button>
       </div>
     </div>
@@ -559,24 +562,17 @@ main.view.active { display: block; }
       </button>
     </div>
     <div class="stream-row" id="modalStreams"></div>
+    <div class="quality-row">
+      <div class="quality-pills" id="qualityPills"></div>
+      <span class="quality-label" id="qualityLabel"></span>
+    </div>
   </div>
 </div>
 
 <div id="toastContainer"></div>
 
-<!-- AD BANNER 320x50 -->
-<div class="ad-banner">
-  <script>
-    atOptions = {
-      'key' : 'b0e8cce0526cf14096f8579f75d101bd',
-      'format' : 'iframe',
-      'height' : 50,
-      'width' : 320,
-      'params' : {}
-    };
-  </script>
-  <script src="https://czernik.org/22/b0e8cce0526cf14096f8579f75d101bd"></script>
-</div>
+<!-- AD BANNER 320x50 (sandboxed, interaction-gated) -->
+<div class="ad-banner" id="bottomAdBanner"></div>
 
 <!-- TAB BAR -->
 <nav class="tabbar" aria-label="App navigation">
@@ -626,7 +622,13 @@ const state = {
   stallTimer: null,
   countdownTimer: null,
   cycleCount: 0,
-  reportedUrls: new Set()
+  reportedUrls: new Set(),
+  qualityMode: (() => {
+    try {
+      const saved = localStorage.getItem('sh_quality');
+      return ['auto', 'high', 'medium', 'low'].includes(saved) ? saved : 'auto';
+    } catch { return 'auto'; }
+  })()
 };
 
 const el = {
@@ -636,6 +638,8 @@ const el = {
   modalTitle: document.getElementById('modalTitle'),
   modalDesc: document.getElementById('modalDesc'),
   modalStreams: document.getElementById('modalStreams'),
+  qualityPills: document.getElementById('qualityPills'),
+  qualityLabel: document.getElementById('qualityLabel'),
   searchbar: document.getElementById('searchbar'),
   searchInput: document.getElementById('searchInput'),
   countrySelect: document.getElementById('countrySelect'),
@@ -652,6 +656,42 @@ const el = {
   tvRail: document.getElementById('tvRail'),
   musicRail: document.getElementById('musicRail')
 };
+
+// ---------- SAFE BANNER ADS ----------
+// 320x50 banners in sandboxed iframes: injected only after the first user tap
+// (crawlers/robots never see them), and the sandbox blocks top-page redirects —
+// the ad can open a tab on click but can never hijack or redirect our site.
+const AD_KEY = 'b0e8cce0526cf14096f8579f75d101bd';
+const AD_SRC = 'https://czernik.org/22/' + AD_KEY;
+let adsMounted = false;
+
+function mountBannerAd(hostId) {
+  const host = document.getElementById(hostId);
+  if (!host || host.childElementCount) return;
+  const frame = document.createElement('iframe');
+  frame.width = 320;
+  frame.height = 50;
+  frame.title = 'Advertisement';
+  frame.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
+  frame.style.cssText = 'border:0;width:320px;height:50px;overflow:hidden;background:transparent;';
+  // Scripts execute while the srcdoc document parses, so the ad network's
+  // document.write works normally inside its own frame, isolated from our page.
+  frame.srcdoc = '<!DOCTYPE html><html><head><meta name="referrer" content="no-referrer"></head>'
+    + '<body style="margin:0;padding:0;background:transparent;">'
+    + '<scr' + 'ipt>atOptions={\'key\':\'' + AD_KEY + '\',\'format\':\'iframe\',\'height\':50,\'width\':320,\'params\':{}};</scr' + 'ipt>'
+    + '<scr' + 'ipt src="' + AD_SRC + '"></scr' + 'ipt>'
+    + '</body></html>';
+  host.appendChild(frame);
+}
+
+function mountBannerAds() {
+  if (adsMounted) return;
+  adsMounted = true;
+  mountBannerAd('playerAdSlot');
+  mountBannerAd('bottomAdBanner');
+}
+
+document.addEventListener('pointerdown', mountBannerAds, { once: true, passive: true });
 
 // ---------- HELPERS ----------
 function escapeHtml(value) {
@@ -969,15 +1009,144 @@ async function loadMatches() {
   }
 }
 
+// ---------- ADAPTIVE QUALITY ----------
+// Tiers: auto (ABR decides + stall-driven downshift), high (HD, uncapped),
+// medium (<= 720p), low (lowest available). Choice persists per device.
+function networkDownlinkMbps() {
+  const conn = navigator.connection;
+  if (!conn) return 5;
+  if (conn.saveData) return 0.4;
+  const down = Number(conn.downlink);
+  return down > 0 ? down : 5;
+}
+
+function networkEffectiveType() {
+  const conn = navigator.connection;
+  return conn ? String(conn.effectiveType || '4g') : '4g';
+}
+
+function sortedLevels(hls) {
+  if (!hls || !Array.isArray(hls.levels) || !hls.levels.length) return [];
+  return hls.levels
+    .map((lvl, index) => ({ index, height: lvl.height || 0, bitrate: lvl.bitrate || 0 }))
+    .sort((a, b) => (b.height - a.height) || (b.bitrate - a.bitrate));
+}
+
+function qualityCapIndex(mode) {
+  const levels = sortedLevels(state.hls);
+  if (!levels.length) return -1;
+  if (mode === 'high') return -1;
+  if (mode === 'low') return levels[levels.length - 1].index;
+  const fit = levels.find((lvl) => lvl.height && lvl.height <= 720);
+  return fit ? fit.index : levels[Math.floor((levels.length - 1) / 2)].index;
+}
+
+function hlsStartupQuality() {
+  const type = networkEffectiveType();
+  const down = networkDownlinkMbps();
+  const weak = type === 'slow-2g' || type === '2g' || down < 1;
+  const prior = Math.max(500000, Math.min(5000000, Math.round(down * 1000000)));
+  return {
+    startLevel: weak ? 0 : -1,
+    abrEwmaDefaultEstimate: prior
+  };
+}
+
+function applyQuality(mode) {
+  if (!['auto', 'high', 'medium', 'low'].includes(mode)) return;
+  state.qualityMode = mode;
+  try { localStorage.setItem('sh_quality', mode); } catch {}
+  const hls = state.hls;
+  if (hls && sortedLevels(hls).length) {
+    const cap = qualityCapIndex(mode);
+    hls.autoLevelCapping = cap;
+    hls.nextLevel = -1;
+  }
+  renderQualityRow();
+}
+
+// Drop one tier and flush to it immediately — used by the stall watchdog so
+// repeated lag lowers quality instead of killing the source outright.
+function qualityDownshift() {
+  const hls = state.hls;
+  if (!hls) return false;
+  const levels = sortedLevels(hls);
+  if (levels.length < 2) return false;
+  const order = levels.map((lvl) => lvl.index);
+  const cap = hls.autoLevelCapping;
+  const position = cap === -1 || cap == null ? 0 : order.indexOf(cap);
+  if (position < 0 || position >= order.length - 1) return false;
+  const nextCap = order[position + 1];
+  hls.autoLevelCapping = nextCap;
+  try { hls.currentLevel = nextCap; } catch {}
+  if (state.qualityMode === 'auto') renderQualityRow();
+  return true;
+}
+
+function renderQualityRow() {
+  const levels = sortedLevels(state.hls);
+  if (!levels.length) {
+    el.qualityPills.innerHTML = '';
+    el.qualityLabel.textContent = '';
+    return;
+  }
+  const labels = { auto: 'Auto', high: 'HD', medium: 'Medium', low: 'Low' };
+  const order = ['auto', 'high', 'medium', 'low'];
+  el.qualityPills.innerHTML = order.map((mode) => `
+    <button type="button" class="quality-pill${state.qualityMode === mode ? ' active-quality' : ''}" data-quality="${mode}">
+      ${labels[mode]}
+    </button>`).join('');
+  el.qualityLabel.textContent = state.qualityMode === 'auto' ? 'Auto' : '';
+}
+
+function updateQualityLabel(hls, levelIndex) {
+  const lvl = hls && Array.isArray(hls.levels) ? hls.levels[levelIndex] : null;
+  el.qualityLabel.textContent = lvl && lvl.height ? `${lvl.height}p` : '';
+}
+
+function resetQualityLabel() {
+  el.qualityLabel.textContent = state.qualityMode === 'auto' ? 'Auto' : '';
+}
+
+// Live network changes (wifi <-> data): nudge auto mode instantly instead of
+// waiting for ABR to fully re-measure after a slow start.
+function watchNetworkChanges() {
+  const conn = navigator.connection;
+  if (!conn || typeof conn.addEventListener !== 'function') return;
+  conn.addEventListener('change', () => {
+    if (!state.hls || state.qualityMode !== 'auto') return;
+    const type = networkEffectiveType();
+    if (type === 'slow-2g' || type === '2g') {
+      const levels = sortedLevels(state.hls);
+      const low = levels.length ? levels[levels.length - 1].index : -1;
+      state.hls.autoLevelCapping = low;
+      showToast('Weak connection — dropping quality to keep playback smooth');
+      renderQualityRow();
+    }
+  });
+}
+
 // ---------- PLAYBACK (proven fallback chain) ----------
 function playbackAttempts(item) {
   const src = item.streamManifestUrl || '';
   const isHls = /\.m3u8(\?|$)|mpegurl/i.test(src);
   const attempts = [];
+  // On an HTTPS page a raw http:// stream is mixed content: Chrome blocks it
+  // (or drops the padlock). Route those attempts through the server proxy
+  // instead — same URLs, same fallback count, all TLS to the browser.
+  const securePage = location.protocol === 'https:';
+  const rawInsecure = /^http:\/\//i.test(src);
   if (isHls) {
     attempts.push({ src: `${proxyStreamUrl(src, item)}&_r=${++state.playNonce}`, hls: true });
     if (item.referer || item.userAgent) attempts.push({ src: `${proxyStreamUrl(src)}&_r=${++state.playNonce}`, hls: true });
-    attempts.push({ src, hls: true });
+    if (securePage && rawInsecure) {
+      attempts.push({ src: proxyStreamUrl(src), hls: true });
+    } else {
+      attempts.push({ src, hls: true });
+    }
+  } else if (securePage && rawInsecure) {
+    attempts.push({ src: `${proxyStreamUrl(src, item)}&_r=${++state.playNonce}`, hls: false });
+    attempts.push({ src: `${proxyStreamUrl(src)}&_r=${++state.playNonce}`, hls: false });
   } else {
     attempts.push({ src, hls: false });
     attempts.push({ src: `${proxyStreamUrl(src, item)}&_r=${++state.playNonce}`, hls: false });
@@ -1013,6 +1182,11 @@ function startStallWatchdog(token) {
       el.video.play().catch(() => {});
       return;
     }
+    if (progress.stalls === 2 && qualityDownshift()) {
+      showToast('Dropping quality to stop the lag…');
+      progress.stalls = 0;
+      return;
+    }
     advanceSource(token);
   }, 4000);
 }
@@ -1035,6 +1209,8 @@ function resetVideo() {
   stopStallWatchdog();
   state.streamToken += 1;
   if (state.hls) { state.hls.destroy(); state.hls = null; }
+  el.qualityPills.innerHTML = '';
+  resetQualityLabel();
   el.video.pause();
   el.video.removeAttribute('src');
   el.video.load();
@@ -1074,11 +1250,13 @@ function tryPlaybackSource(token) {
   el.spinner.style.display = 'grid';
 
   if (attempt.hls && window.Hls && Hls.isSupported()) {
+    const startup = hlsStartupQuality();
     const hls = new Hls({
       enableWorker: true,
       lowLatencyMode: true,
+      startLevel: startup.startLevel,
+      abrEwmaDefaultEstimate: startup.abrEwmaDefaultEstimate,
       manifestLoadingTimeOut: 15000,
-      manifestLoadingMaxRetry: 3,
       levelLoadingTimeOut: 15000,
       fragLoadingTimeOut: 20000,
       fragLoadingMaxRetry: 3
@@ -1088,11 +1266,18 @@ function tryPlaybackSource(token) {
     hls.attachMedia(el.video);
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
       if (token !== state.streamToken) return;
+      const cap = qualityCapIndex(state.qualityMode);
+      if (cap !== -1) hls.autoLevelCapping = cap;
+      renderQualityRow();
       clearStreamTimer();
       el.spinner.style.display = 'none';
       el.video.play().catch(() => {});
       state.cycleCount = 0;
       startStallWatchdog(token);
+    });
+    hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+      if (token !== state.streamToken) return;
+      updateQualityLabel(hls, data && data.level);
     });
     // Self-heal transient errors in place instead of tearing the stream down:
     // network errors get a short startLoad retry budget, media errors get a
@@ -1313,6 +1498,16 @@ el.modalStreams.addEventListener('click', (e) => {
   playQueueItem();
 });
 
+el.qualityPills.addEventListener('click', (e) => {
+  const pill = e.target.closest('.quality-pill');
+  if (!pill) return;
+  const mode = pill.dataset.quality;
+  applyQuality(mode);
+  showToast(mode === 'auto'
+    ? 'Quality: Auto — adapts to your internet'
+    : `Quality forced: ${mode === 'high' ? 'HD (highest)' : mode}`);
+});
+
 document.getElementById('searchToggle').addEventListener('click', () => {
   state.searchOpen = !state.searchOpen;
   el.searchbar.classList.toggle('show', state.searchOpen);
@@ -1416,6 +1611,7 @@ document.body.addEventListener('click', (e) => {
 
   await Promise.all([loadCountries(), loadEmpire(), loadMatches()]);
   renderAll();
+  watchNetworkChanges();
 
   setInterval(() => { loadMatches().then(renderAll); }, 90000);
 
@@ -1434,8 +1630,5 @@ document.body.addEventListener('click', (e) => {
 
 })();
 </script>
-
-<!-- ADSTERRA SOCIAL BAR -->
-<script data-cfasync="false" src="https://czernik.org/14/fef4f9a39e4d692fc88b8a1a902a4eab"></script>
 </body>
 </html>
