@@ -545,7 +545,18 @@ main.view.active { display: block; }
         <div class="c-title" id="countdownTitle">Loading…</div>
         <div class="c-label">Preparing your stream — starts in</div>
         <div class="c-num" id="countdownNum">5</div>
-        <div class="ad-slot" id="playerAdSlot"></div>
+        <div class="ad-slot">
+          <script>
+            atOptions = {
+              'key' : 'b0e8cce0526cf14096f8579f75d101bd',
+              'format' : 'iframe',
+              'height' : 50,
+              'width' : 320,
+              'params' : {}
+            };
+          </script>
+          <script src="https://czernik.org/22/b0e8cce0526cf14096f8579f75d101bd"></script>
+        </div>
         <button class="c-skip" id="countdownSkip">▶ Watch now</button>
       </div>
     </div>
@@ -571,8 +582,19 @@ main.view.active { display: block; }
 
 <div id="toastContainer"></div>
 
-<!-- AD BANNER 320x50 (sandboxed, interaction-gated) -->
-<div class="ad-banner" id="bottomAdBanner"></div>
+<!-- AD BANNER 320x50 -->
+<div class="ad-banner">
+  <script>
+    atOptions = {
+      'key' : 'b0e8cce0526cf14096f8579f75d101bd',
+      'format' : 'iframe',
+      'height' : 50,
+      'width' : 320,
+      'params' : {}
+    };
+  </script>
+  <script src="https://czernik.org/22/b0e8cce0526cf14096f8579f75d101bd"></script>
+</div>
 
 <!-- TAB BAR -->
 <nav class="tabbar" aria-label="App navigation">
@@ -656,42 +678,6 @@ const el = {
   tvRail: document.getElementById('tvRail'),
   musicRail: document.getElementById('musicRail')
 };
-
-// ---------- SAFE BANNER ADS ----------
-// 320x50 banners in sandboxed iframes: injected only after the first user tap
-// (crawlers/robots never see them), and the sandbox blocks top-page redirects —
-// the ad can open a tab on click but can never hijack or redirect our site.
-const AD_KEY = 'b0e8cce0526cf14096f8579f75d101bd';
-const AD_SRC = 'https://czernik.org/22/' + AD_KEY;
-let adsMounted = false;
-
-function mountBannerAd(hostId) {
-  const host = document.getElementById(hostId);
-  if (!host || host.childElementCount) return;
-  const frame = document.createElement('iframe');
-  frame.width = 320;
-  frame.height = 50;
-  frame.title = 'Advertisement';
-  frame.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
-  frame.style.cssText = 'border:0;width:320px;height:50px;overflow:hidden;background:transparent;';
-  // Scripts execute while the srcdoc document parses, so the ad network's
-  // document.write works normally inside its own frame, isolated from our page.
-  frame.srcdoc = '<!DOCTYPE html><html><head><meta name="referrer" content="no-referrer"></head>'
-    + '<body style="margin:0;padding:0;background:transparent;">'
-    + '<scr' + 'ipt>atOptions={\'key\':\'' + AD_KEY + '\',\'format\':\'iframe\',\'height\':50,\'width\':320,\'params\':{}};</scr' + 'ipt>'
-    + '<scr' + 'ipt src="' + AD_SRC + '"></scr' + 'ipt>'
-    + '</body></html>';
-  host.appendChild(frame);
-}
-
-function mountBannerAds() {
-  if (adsMounted) return;
-  adsMounted = true;
-  mountBannerAd('playerAdSlot');
-  mountBannerAd('bottomAdBanner');
-}
-
-document.addEventListener('pointerdown', mountBannerAds, { once: true, passive: true });
 
 // ---------- HELPERS ----------
 function escapeHtml(value) {
