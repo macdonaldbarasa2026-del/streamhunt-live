@@ -681,18 +681,7 @@ main.view.active { display: block; }
         <div class="c-title" id="countdownTitle">Loading…</div>
         <div class="c-label">Preparing your stream — starts in</div>
         <div class="c-num" id="countdownNum">5</div>
-        <div class="ad-slot">
-          <script>
-            atOptions = {
-              'key' : 'b0e8cce0526cf14096f8579f75d101bd',
-              'format' : 'iframe',
-              'height' : 50,
-              'width' : 320,
-              'params' : {}
-            };
-          </script>
-          <script src="https://czernik.org/22/b0e8cce0526cf14096f8579f75d101bd"></script>
-        </div>
+        <div class="ad-slot" id="playerAdSlot"></div>
         <button class="c-skip" id="countdownSkip">▶ Watch now</button>
       </div>
     </div>
@@ -719,7 +708,7 @@ main.view.active { display: block; }
 <div id="toastContainer"></div>
 
 <!-- AD BANNER 320x50 -->
-<div class="ad-banner">
+<div class="ad-banner" id="bottomAdBanner">
   <script>
     atOptions = {
       'key' : 'b0e8cce0526cf14096f8579f75d101bd',
@@ -814,6 +803,63 @@ const el = {
   tvRail: document.getElementById('tvRail'),
   musicRail: document.getElementById('musicRail')
 };
+
+// ---------- AD BANNER IMPRESSION REFRESH ----------
+// In a Single Page App (SPA), visitors navigate channels, sports, and music without page reloads.
+// Without active remounting, an entire multi-hour user session only registers 1 single impression.
+// We remount the visible 320x50 banner on tab switches (throttled), on an active 90s timer, and
+// fresh every time the countdown overlay appears before stream playback — ensuring continuous,
+// genuine, high-viewability impressions flow to the ad network from all active users.
+const AD_KEY = 'b0e8cce0526cf14096f8579f75d101bd';
+const AD_SRC = 'https://czernik.org/22/' + AD_KEY;
+let adCycle = 0;
+let lastTabAdRefresh = 0;
+
+function remountBannerAd(hostId) {
+  const host = document.getElementById(hostId);
+  if (!host) return;
+  const frame = document.createElement('iframe');
+  frame.width = 320;
+  frame.height = 50;
+  frame.title = 'Advertisement';
+  frame.style.cssText = 'border:0;width:320px;height:50px;overflow:hidden;background:transparent;display:block;';
+  host.innerHTML = '';
+  host.appendChild(frame);
+  const doc = frame.contentDocument;
+  if (!doc) return;
+  adCycle += 1;
+  // Same-origin iframe written synchronously: the ad network's document.write
+  // works, referrer flows as our origin, and the cache-buster makes each mount
+  // a distinct impression request.
+  doc.open();
+  doc.write('<!DOCTYPE html><html><head><meta name="referrer" content="origin"></head>'
+    + '<body style="margin:0;padding:0;background:transparent;overflow:hidden;">'
+    + '<scr' + 'ipt>atOptions={\'key\':\'' + AD_KEY + '\',\'format\':\'iframe\',\'height\':50,\'width\':320,\'params\':{}};</scr' + 'ipt>'
+    + '<scr' + 'ipt src="' + AD_SRC + '?cb=' + adCycle + '"></scr' + 'ipt>'
+    + '</body></html>');
+  doc.close();
+}
+
+function refreshAdBanners() {
+  if (document.hidden) return;
+  // Do not refresh bottom banner while modal player is active
+  if (el.modal && el.modal.classList.contains('active')) return;
+  remountBannerAd('bottomAdBanner');
+}
+
+function onTabSwitchAdRefresh() {
+  const now = Date.now();
+  if (now - lastTabAdRefresh > 25000) {
+    lastTabAdRefresh = now;
+    remountBannerAd('bottomAdBanner');
+  }
+}
+
+setInterval(refreshAdBanners, 90000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  refreshAdBanners();
+});
 
 // ---------- HELPERS ----------
 function escapeHtml(value) {
@@ -946,6 +992,7 @@ function setView(view) {
   document.querySelectorAll('.tabbar .tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   history.replaceState(null, '', `#${view}`);
   window.scrollTo({ top: 0 });
+  onTabSwitchAdRefresh();
 }
 
 document.querySelectorAll('.tabbar .tab').forEach((tab) => {
@@ -1532,6 +1579,7 @@ function startCountdown(seconds = 5) {
   overlay.classList.add('show');
   overlay.setAttribute('aria-hidden', 'false');
   el.spinner.style.display = 'none';
+  remountBannerAd('playerAdSlot');
   let remaining = seconds;
   state.countdownTimer = setInterval(() => {
     remaining -= 1;
@@ -1603,6 +1651,8 @@ function closeModal() {
   state.queueMeta = null;
   el.modalStreams.innerHTML = '';
   el.spinner.style.display = 'none';
+  const playerAd = document.getElementById('playerAdSlot');
+  if (playerAd) playerAd.innerHTML = '';
 }
 
 // ---------- EVENTS ----------
