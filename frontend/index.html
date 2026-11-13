@@ -577,7 +577,10 @@ const state = {
   streamToken: 0,
   playNonce: 0,
   sourceAttempts: [],
-  sourceIndex: 0
+  sourceIndex: 0,
+  stallTimer: null,
+  cycleCount: 0,
+  reportedUrls: new Set()
 };
 
 const el = {
@@ -940,13 +943,76 @@ function clearStreamTimer() {
   if (state.streamTimer) { clearTimeout(state.streamTimer); state.streamTimer = null; }
 }
 
+function stopStallWatchdog() {
+  if (state.stallTimer) { clearInterval(state.stallTimer); state.stallTimer = null; }
+}
+
+// Stall watchdog: mid-playback freezes (buffer stalls, dead segments) used to hang
+// forever. Now: no progress for 12s -> one in-place recovery, then fail over to
+// the next source. Power-cycle count resets on any successful start below.
+function startStallWatchdog(token) {
+  stopStallWatchdog();
+  const progress = { time: el.video.currentTime, at: Date.now(), stalls: 0 };
+  state.stallTimer = setInterval(() => {
+    if (token !== state.streamToken || !el.modal.classList.contains('active')) { stopStallWatchdog(); return; }
+    if (el.video.paused || el.video.seeking) { progress.at = Date.now(); return; }
+    const current = el.video.currentTime;
+    if (current > progress.time + 0.1) { progress.time = current; progress.at = Date.now(); progress.stalls = 0; return; }
+    if (Date.now() - progress.at < 12000) return;
+    progress.stalls += 1;
+    progress.at = Date.now();
+    if (progress.stalls === 1) {
+      showToast('Stream hiccup — recovering…');
+      if (state.hls) { try { state.hls.startLoad(); } catch {} }
+      el.video.play().catch(() => {});
+      return;
+    }
+    advanceSource(token);
+  }, 4000);
+}
+
+function reportFailedSource(item) {
+  const url = item && item.streamManifestUrl;
+  if (!url || state.reportedUrls.has(url)) return;
+  state.reportedUrls.add(url);
+  try {
+    fetch('/api/v1/stream-report', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url, referer: item.referer || '', ua: item.userAgent || '', title: item.title || '' })
+    }).catch(() => {});
+  } catch {}
+}
+
 function resetVideo() {
   clearStreamTimer();
+  stopStallWatchdog();
   state.streamToken += 1;
   if (state.hls) { state.hls.destroy(); state.hls = null; }
   el.video.pause();
   el.video.removeAttribute('src');
   el.video.load();
+}
+
+// Single fail-over exit point: drop the current attempt, move to the next route,
+// next queue source, or (ultimately) the power-cycle in handleStreamFailure.
+function advanceSource(token) {
+  if (token !== state.streamToken) return;
+  clearStreamTimer();
+  stopStallWatchdog();
+  if (state.hls) { state.hls.destroy(); state.hls = null; }
+  el.video.pause();
+  el.video.removeAttribute('src');
+  el.video.load();
+  state.sourceIndex += 1;
+  if (state.sourceIndex < state.sourceAttempts.length) {
+    showToast('Trying another playback route…');
+    tryPlaybackSource(token);
+  } else {
+    const failed = state.queue[state.queueIndex];
+    if (failed) reportFailedSource(failed);
+    handleStreamFailure();
+  }
 }
 
 function tryPlaybackSource(token) {
@@ -955,21 +1021,7 @@ function tryPlaybackSource(token) {
   const attempt = state.sourceAttempts[state.sourceIndex];
   if (!item || !attempt) { handleStreamFailure(); return; }
 
-  const fail = () => {
-    if (token !== state.streamToken) return;
-    clearStreamTimer();
-    if (state.hls) { state.hls.destroy(); state.hls = null; }
-    el.video.pause();
-    el.video.removeAttribute('src');
-    el.video.load();
-    state.sourceIndex += 1;
-    if (state.sourceIndex < state.sourceAttempts.length) {
-      showToast('Trying another playback route…');
-      tryPlaybackSource(token);
-    } else {
-      handleStreamFailure();
-    }
-  };
+  const fail = () => advanceSource(token);
 
   clearStreamTimer();
   state.streamTimer = setTimeout(fail, 18000);
@@ -993,9 +1045,23 @@ function tryPlaybackSource(token) {
       clearStreamTimer();
       el.spinner.style.display = 'none';
       el.video.play().catch(() => {});
+      state.cycleCount = 0;
+      startStallWatchdog(token);
     });
+    // Self-heal transient errors in place instead of tearing the stream down:
+    // network errors get a short startLoad retry budget, media errors get a
+    // recoverMediaError pass; only persistent fatal errors fail over.
+    let netRetries = 0;
     hls.on(Hls.Events.ERROR, (_event, data) => {
-      if (!data || !data.fatal) return;
+      if (!data || !data.fatal || token !== state.streamToken) return;
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 2) {
+        netRetries += 1;
+        try { hls.startLoad(); } catch { fail(); }
+        return;
+      }
+      if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        try { hls.recoverMediaError(); return; } catch { fail(); return; }
+      }
       fail();
     });
   } else {
@@ -1005,6 +1071,8 @@ function tryPlaybackSource(token) {
       clearStreamTimer();
       el.spinner.style.display = 'none';
       el.video.play().catch(() => {});
+      state.cycleCount = 0;
+      startStallWatchdog(token);
     }, { once: true });
     el.video.addEventListener('error', fail, { once: true });
     el.video.play().catch(() => {});
@@ -1043,16 +1111,48 @@ function playQueueItem() {
   tryPlaybackSource(state.streamToken);
 }
 
-function handleStreamFailure() {
+const POWER_CYCLE_MAX = 3;
+
+// Power-cycle: when every route of every queued source failed, don't give up —
+// refetch the whole feed (forces an Epic rescan + fresh fixtures), rebuild the
+// queue from links we haven't already burned, and try again (up to 3 rounds).
+async function rebuildQueue() {
+  await Promise.all([loadEmpire({ refresh: true }), loadMatches()]);
+  renderAll();
+  const fresh = (list) => (list || []).filter((i) => i.streamManifestUrl && !state.reportedUrls.has(i.streamManifestUrl));
+  if (state.queueMeta && state.queueMeta.eventId) {
+    const match = state.matches.find((m) => String(m.id) === String(state.queueMeta.eventId));
+    const streams = match ? streamsFromMatch(match) : [];
+    const usable = fresh(streams);
+    if (usable.length) { state.queue = usable; state.queueIndex = 0; return true; }
+  }
+  const current = state.queue[state.queueIndex] || state.queue[0];
+  if (current && current.title) {
+    const wanted = String(current.title).toLowerCase();
+    const sameChannel = fresh([...state.empire.SPORTS, ...state.empire.TV, ...state.empire.MUSIC]).find((i) => String(i.title || '').toLowerCase() === wanted);
+    if (sameChannel) { state.queue = [sameChannel]; state.queueIndex = 0; return true; }
+  }
+  return false;
+}
+
+async function handleStreamFailure() {
   clearStreamTimer();
+  stopStallWatchdog();
   if (state.queueIndex + 1 < state.queue.length) {
     state.queueIndex += 1;
     showToast(`Source unavailable — trying backup ${state.queueIndex + 1} of ${state.queue.length}…`);
     playQueueItem();
     return;
   }
+  if (state.cycleCount < POWER_CYCLE_MAX) {
+    state.cycleCount += 1;
+    el.spinner.style.display = 'grid';
+    showToast(`Power-cycling fresh sources (round ${state.cycleCount} of ${POWER_CYCLE_MAX})…`);
+    const rebuilt = await rebuildQueue();
+    if (rebuilt) { playQueueItem(); return; }
+  }
   el.spinner.style.display = 'none';
-  showToast('All sources failed. Tap ⟳ or pick another link.', 'error');
+  showToast('All sources failed. Tap ⟳ to force a fresh scan.', 'error');
 }
 
 function openPlayer(item) {
@@ -1060,6 +1160,7 @@ function openPlayer(item) {
   state.queue = [item];
   state.queueIndex = 0;
   state.queueMeta = null;
+  state.cycleCount = 0;
   el.modal.classList.add('active');
   el.modal.setAttribute('aria-hidden', 'false');
   document.body.style.overflow = 'hidden';
@@ -1067,8 +1168,8 @@ function openPlayer(item) {
   playQueueItem();
 }
 
-function openMatch(match) {
-  const streams = (match.streams || [])
+function streamsFromMatch(match) {
+  return (match.streams || [])
     .filter((stream) => stream && (stream.streamManifestUrl || stream.url))
     .map((stream, index) => {
       const server = serverLabel(stream);
@@ -1082,13 +1183,19 @@ function openMatch(match) {
         userAgent: stream.userAgent || ''
       };
     });
+}
+
+function openMatch(match) {
+  const streams = streamsFromMatch(match);
   if (!streams.length) { showToast('No stream link found for this match yet.', 'error'); return; }
   state.queue = streams;
   state.queueIndex = 0;
+  state.cycleCount = 0;
   const kickoff = kickoffLabel(match) || (match.status || '');
   state.queueMeta = {
     name: `${(match.homeTeam && match.homeTeam.name) || 'TBD'} vs ${(match.awayTeam && match.awayTeam.name) || 'TBD'}`,
-    league: [match.league, match.state === 'pre' ? kickoff : match.status].filter(Boolean).join(' • ')
+    league: [match.league, match.state === 'pre' ? kickoff : match.status].filter(Boolean).join(' • '),
+    eventId: match.id
   };
   el.modal.classList.add('active');
   el.modal.setAttribute('aria-hidden', 'false');
@@ -1113,6 +1220,7 @@ function closeModal() {
 document.getElementById('closeModal').addEventListener('click', closeModal);
 document.getElementById('forceRetry').addEventListener('click', () => {
   showToast('Forcing a fresh retry…');
+  state.cycleCount = 0;
   playQueueItem();
 });
 el.modal.addEventListener('click', (e) => { if (e.target === el.modal) closeModal(); });

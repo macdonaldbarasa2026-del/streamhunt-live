@@ -608,9 +608,26 @@ class EpicPool {
    list = list.filter((e) => (e.seen && now - (e.seen || 0) <= EPIC_STALE_MS) || alive.has(e.url));
    for (const e of list) if (!e.seen || now - (e.seen || 0) > EPIC_STALE_MS) e.seen = now;
   }
-  list = list.slice(-EPIC_POOL_MAX);
+ list = list.slice(-EPIC_POOL_MAX);
+ await cacheSet(EPIC_POOL_KEY, JSON.stringify(list), 7 * 24 * 3600);
+ return list.length;
+ }
+
+ // Append validated links without re-scanning the whole pool (used by the Link Doctor).
+ static async append(entries: PlaylistEntry[]): Promise<number> {
+  const now = Date.now();
+  const map = new Map<string, EpicPoolEntry>();
+  for (const entry of await this.load()) if (entry.url) map.set(entry.url, entry);
+  for (const entry of entries) if (entry.url) map.set(entry.url, { ...entry, seen: now });
+  const list = [...map.values()].slice(-EPIC_POOL_MAX);
   await cacheSet(EPIC_POOL_KEY, JSON.stringify(list), 7 * 24 * 3600);
   return list.length;
+ }
+
+ // Drop a confirmed-dead URL from the pool immediately.
+ static async remove(url: string): Promise<void> {
+  const list = (await this.load()).filter((entry) => entry.url !== url);
+  await cacheSet(EPIC_POOL_KEY, JSON.stringify(list), 7 * 24 * 3600);
  }
 }
 
@@ -1496,6 +1513,138 @@ function rewriteHlsPlaylist(content: string, baseUrl: string, userAgent?: string
  return rewritten.join('\n');
 }
 
+// --- LINK DOCTOR (background troubleshooter) ---
+// Clients report dead links via POST /api/v1/stream-report. Every cycle the doctor:
+//   1. drains the Redis report queue,
+//   2. runs a repair ladder per reported link (header/UA variants -> protocol flip ->
+//      deep-harvest re-decode for player pages),
+//   3. merges repaired links back into the Epic pool / revives recovered ones,
+//   4. prunes anything unfixable (pool + dead cache) and proactively sweeps a slice
+//      of the pool for silent rot.
+// Everything is logged into a persisted ring buffer, exposed on /api/v1/diagnostics.
+interface DoctorEntry { at: string; kind: 'reported' | 'fixed' | 'recovered' | 'pruned' | 'scan'; url: string; note: string; }
+const DOCTOR_LOG_KEY = 'link:doctor:log';
+const DOCTOR_LOG_MAX = 60;
+const DOCTOR_REPORTS_KEY = 'link:reports';
+const DOCTOR_INTERVAL_MS = Number(process.env.DOCTOR_INTERVAL_MS || 90 * 1000);
+const DOCTOR_MAX_REPAIRS = 6;
+const DOCTOR_SWEEP_SIZE = 12;
+let doctorLog: DoctorEntry[] = [];
+let doctorLogLoaded = false;
+let doctorBusy = false;
+const doctorCounters = { reported: 0, fixed: 0, recovered: 0, pruned: 0, scans: 0 };
+
+function doctorLogAdd(kind: DoctorEntry['kind'], url: string, note: string): void {
+ doctorLog.unshift({ at: new Date().toISOString(), kind, url, note });
+ if (doctorLog.length > DOCTOR_LOG_MAX) doctorLog.length = DOCTOR_LOG_MAX;
+ void cacheSet(DOCTOR_LOG_KEY, JSON.stringify(doctorLog), 7 * 24 * 3600);
+}
+
+async function doctorLoadLog(): Promise<void> {
+ if (doctorLogLoaded) return;
+ doctorLogLoaded = true;
+ const raw = await cacheGet(DOCTOR_LOG_KEY);
+ if (raw) { try { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) doctorLog = parsed; } catch {} }
+}
+
+async function probePlayable(url: string, referer: string, userAgent: string): Promise<boolean> {
+ try {
+  const headers: Record<string, string> = { 'user-agent': userAgent || PROXY_USER_AGENTS[0], accept: '*/*' };
+  if (referer) { headers.referer = referer; try { headers.origin = new URL(referer).origin; } catch {} }
+  const res = await fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(7000) });
+  if (!res.ok) return false;
+  const type = (res.headers.get('content-type') || '').toLowerCase();
+  if (/video|audio|mpegurl/i.test(type)) return true;
+  const head = (await res.text()).slice(0, 800);
+  return /#EXTM3U|#EXT-X|\.m3u8|\.mpd|<MPD/i.test(head);
+ } catch { return false; }
+}
+
+async function repairStream(url: string, referer: string, userAgent: string): Promise<{ fixed: string; referer: string; userAgent: string } | null> {
+ let target: URL;
+ try { target = new URL(url); } catch { return null; }
+ const ref = referer || `${target.origin}/`;
+ const ua = userAgent || PROXY_USER_AGENTS[0];
+ for (const attempt of proxyAttempts(target, ref, ua)) {
+  if (await probePlayable(url, attempt.referer, attempt.userAgent)) return { fixed: url, referer: attempt.referer, userAgent: attempt.userAgent };
+ }
+ const flipped = new URL(url);
+ flipped.protocol = target.protocol === 'https:' ? 'http:' : 'https:';
+ if (await probePlayable(flipped.toString(), ref, ua)) return { fixed: flipped.toString(), referer: ref, userAgent: ua };
+ // Player/embed pages can be re-decoded for a fresh manifest instead of dying.
+ if (!/\.(m3u8|mpd|mp4|ts)(\?|$)/i.test(url)) {
+  try {
+   const res = await fetch(url, { headers: { 'user-agent': ua, accept: 'text/html,application/xhtml+xml,*/*;q=0.8' }, redirect: 'follow', signal: AbortSignal.timeout(12000) });
+   const html = await res.text();
+   const pageUrl = res.url || url;
+   const found = deepHarvest(html, pageUrl).filter((s) => ['hls', 'dash', 'mp4'].includes(s.kind));
+   for (const stream of found) {
+    const streamRef = stream.referer || pageUrl;
+    if (await probePlayable(stream.url, streamRef, stream.userAgent || '')) return { fixed: stream.url, referer: streamRef, userAgent: stream.userAgent || '' };
+   }
+  } catch {}
+ }
+ return null;
+}
+
+async function runLinkDoctor(): Promise<void> {
+ if (doctorBusy) return;
+ doctorBusy = true;
+ try {
+  await doctorLoadLog();
+  let reports: { url?: string; referer?: string; ua?: string; title?: string }[] = [];
+  if (redisReady) {
+   try {
+    const raw = await redis.lrange(DOCTOR_REPORTS_KEY, 0, -1);
+    if (raw.length) { await redis.del(DOCTOR_REPORTS_KEY); reports = raw.map((r) => { try { return JSON.parse(r); } catch { return null; } }).filter(Boolean); }
+   } catch {}
+  }
+  const seen = new Set<string>();
+  const work = reports.filter((r) => r.url && /^https?:\/\//i.test(r.url) && !seen.has(r.url) && seen.add(r.url)).slice(0, DOCTOR_MAX_REPAIRS);
+  for (const report of work) {
+   const url = report.url!;
+   doctorLogAdd('reported', url, report.title || 'client reported dead');
+   const fix = await repairStream(url, report.referer || '', report.ua || '');
+   if (fix && fix.fixed !== url) {
+    await EpicPool.append([{ url: fix.fixed, title: report.title || 'Repaired Stream', logo: '', group: 'EpicSport', tvgId: '', country: '', userAgent: fix.userAgent, referer: fix.referer }]);
+    deadStreams.set(url, { at: Date.now(), status: 410, reason: 'doctor-replaced' });
+    verifiedStreams.delete(url);
+    doctorCounters.fixed++;
+    doctorLogAdd('fixed', url, `repaired -> ${fix.fixed.slice(0, 140)}`);
+    console.log(`[Doctor] REPAIRED ${url} -> ${fix.fixed}`);
+   } else if (fix) {
+    deadStreams.delete(url);
+    doctorCounters.recovered++;
+    doctorLogAdd('recovered', url, 'responds again after header/protocol retry');
+    console.log(`[Doctor] RECOVERED ${url}`);
+   } else {
+    await EpicPool.remove(url);
+    deadStreams.set(url, { at: Date.now(), status: 410, reason: 'doctor-confirmed-dead' });
+    verifiedStreams.delete(url);
+    doctorCounters.pruned++;
+    doctorLogAdd('pruned', url, 'all repair routes failed — dropped from pool');
+    console.log(`[Doctor] PRUNED ${url}`);
+   }
+  }
+  const pool = await EpicPool.load();
+  const sweep = pool.slice(-DOCTOR_SWEEP_SIZE);
+  if (sweep.length) {
+   const alive = new Set((await EpicSportScraper.validate(sweep)).map((e) => e.url));
+   for (const entry of sweep) {
+    if (alive.has(entry.url)) continue;
+    await EpicPool.remove(entry.url);
+    deadStreams.set(entry.url, { at: Date.now(), status: 410, reason: 'doctor-sweep' });
+    verifiedStreams.delete(entry.url);
+    doctorCounters.pruned++;
+    doctorLogAdd('pruned', entry.url, 'pool sweep found it dead');
+   }
+   if (sweep.length - alive.size > 0) console.log(`[Doctor] sweep pruned ${sweep.length - alive.size}/${sweep.length} pool link(s)`);
+  }
+  doctorCounters.scans++;
+ } catch (e) { console.warn(`[Doctor] cycle failed: ${e}`); }
+ finally { doctorBusy = false; }
+}
+
 // --- FASTIFY SERVER ---
 const fastify: FastifyInstance = Fastify({ logger: true });
 fastify.register(fastifyStatic, { root: FRONTEND_DIR, prefix: '/' });
@@ -1689,6 +1838,38 @@ fastify.delete('/api/v1/stream-health', async () => {
  const cleared = deadStreams.size;
  deadStreams.clear();
  return { status: 'success', cleared };
+});
+
+// 5c. LINK DOCTOR ENDPOINTS — clients report failing links; diagnostics shows the log.
+fastify.post('/api/v1/stream-report', async (request, reply) => {
+ const body = (request.body || {}) as { url?: string; referer?: string; ua?: string; title?: string };
+ if (!body.url || !/^https?:\/\//i.test(body.url)) return reply.code(400).send({ status: 'error', message: 'Invalid or missing url' });
+ deadStreams.set(body.url, { at: Date.now(), status: 410, reason: 'client-report' });
+ verifiedStreams.delete(body.url);
+ doctorCounters.reported++;
+ if (redisReady) {
+  try {
+   await redis.lpush(DOCTOR_REPORTS_KEY, JSON.stringify({ url: body.url, referer: body.referer || '', ua: body.ua || '', title: body.title || '', at: Date.now() }));
+   await redis.ltrim(DOCTOR_REPORTS_KEY, 0, 199);
+   await redis.expire(DOCTOR_REPORTS_KEY, 7 * 24 * 3600);
+  } catch {}
+ }
+ void runLinkDoctor();
+ return { status: 'success', queued: true, message: 'Link doctor notified' };
+});
+
+fastify.get('/api/v1/diagnostics', async () => {
+ await doctorLoadLog();
+ const now = Date.now();
+ return {
+  status: 'success',
+  timestamp: new Date().toISOString(),
+  uptimeSeconds: Math.round(process.uptime()),
+  pool: { size: (await EpicPool.load()).length, max: EPIC_POOL_MAX },
+  dead: { count: [...deadStreams.keys()].filter((u) => deadStreamState(u)).length, ttlSeconds: Math.round(DEAD_STREAM_TTL_MS / 1000) },
+  counters: doctorCounters,
+  log: doctorLog
+ };
 });
 
 // 6. BRUTAL FORCE ENDPOINT (Enhanced)
@@ -2030,6 +2211,11 @@ const start = async () => {
  void epicCycle();
  const epicWarmTimer = setInterval(epicCycle, 5 * 60 * 1000);
  epicWarmTimer.unref();
+ // Link Doctor: drains client reports, repairs/prunes links, sweeps the pool.
+ void runLinkDoctor();
+ const doctorTimer = setInterval(() => { void runLinkDoctor(); }, DOCTOR_INTERVAL_MS);
+ doctorTimer.unref();
+ console.log(`Link Doctor armed: every ${Math.round(DOCTOR_INTERVAL_MS / 1000)}s`);
  } catch (err) {
  console.error(err);
  process.exit(1);
