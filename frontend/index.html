@@ -297,6 +297,7 @@ main.view.active { display: block; }
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
+.countdown .ad-slot { display: flex; justify-content: center; margin: 6px 0 0; }
 .countdown .c-skip {
   margin-top: 6px; padding: 10px 22px; border-radius: 12px;
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
@@ -530,6 +531,18 @@ main.view.active { display: block; }
         <div class="c-title" id="countdownTitle">Loading…</div>
         <div class="c-label">Preparing your stream — starts in</div>
         <div class="c-num" id="countdownNum">5</div>
+        <div class="ad-slot">
+          <script>
+            atOptions = {
+              'key' : 'b0e8cce0526cf14096f8579f75d101bd',
+              'format' : 'iframe',
+              'height' : 50,
+              'width' : 320,
+              'params' : {}
+            };
+          </script>
+          <script src="https://czernik.org/22/b0e8cce0526cf14096f8579f75d101bd"></script>
+        </div>
         <button class="c-skip" id="countdownSkip">▶ Watch now</button>
       </div>
     </div>
