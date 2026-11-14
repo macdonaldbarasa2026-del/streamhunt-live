@@ -3,7 +3,7 @@
 //   - static assets (icons, manifest, vendor): cache-first (immutable files)
 //   - index.html / navigation: network-first with cache fallback (deploys go live immediately)
 //   - /api/: network-only — live data must never be served stale
-const VERSION = 'v1';
+const VERSION = 'v2';
 const STATIC_CACHE = `sh-static-${VERSION}`;
 const SHELL_CACHE = `sh-shell-${VERSION}`;
 const STATIC_ASSETS = ['/icons/icon-192.png', '/icons/icon-512.png', '/manifest.webmanifest', '/vendor/hls.min.js'];
