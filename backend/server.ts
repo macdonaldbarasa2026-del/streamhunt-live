@@ -24,6 +24,9 @@ const SECTION_CACHE_TTL = Number(process.env.SECTION_CACHE_TTL || 120);
 const FETCH_TIMEOUT_MS = Number(process.env.FETCH_TIMEOUT_MS || 60000);
 const MAX_PROXY_BYTES = Number(process.env.MAX_PROXY_BYTES || 25 * 1024 * 1024);
 const AGGRESSIVE_MODE = process.env.AGGRESSIVE_MODE === 'true';
+// EpicSport/livetv match-discovery cap per scan cycle. Youcine-class coverage
+// needs every match page, not a 12-page slice (env-tunable for small instances).
+const EPIC_SCAN_MAX_MATCHES = Math.max(1, Math.min(60, Number(process.env.EPIC_SCAN_MAX_MATCHES || 40) || 40));
 
 // --- DIRECTORIES ---
 const FRONTEND_DIR = path.join(__dirname, '..', 'frontend');
@@ -397,7 +400,7 @@ class EpicSportScraper {
  // Verified mirror network: epicsport.me (Jtoken-protected) + server-rendered mirrors
  private static readonly GATEWAY = 'https://epicsport.me';
  private static readonly MIRRORS = ['https://epicsport.live', 'http://ww19.epicsport.me', 'https://epic-sports.live', 'https://vipleague.im'];
- private static readonly CATEGORY_PATHS = ['', 'football', 'soccer', 'cricket', 'basketball', 'live'];
+  private static readonly CATEGORY_PATHS = ['', 'football', 'soccer', 'cricket', 'basketball', 'live', 'nfl', 'hockey', 'tennis', 'motorsport', 'boxing', 'rugby', 'mma'];
 
  private static cookieHeader(): string {
   return [...this.cookieJar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
@@ -674,16 +677,24 @@ class EpicSportScraper {
  }
 
  private static async probe(entry: PlaylistEntry): Promise<boolean> {
-  try {
-   const headers: Record<string, string> = { 'User-Agent': entry.userAgent || this.UA, 'Accept': '*/*' };
-   if (entry.referer) headers['Referer'] = entry.referer;
-   const res = await fetch(entry.url, { headers, redirect: 'follow', signal: AbortSignal.timeout(7000) });
-   if (!res.ok) return false;
-   const type = (res.headers.get('content-type') || '').toLowerCase();
-   if (type.includes('video/') || type.includes('audio/')) return true;
-   const head = (await res.text()).slice(0, 800);
-   return /#EXTM3U|#EXT-X|m3u8|\.mpd|<MPD/i.test(head);
-  } catch { return false; }
+  // Referer requirements vary per CDN: some demand the page referer, others
+  // reject it and want the stream's own origin (or nothing at all). Try each
+  // variant once — a link that plays with ANY of them is alive.
+  const origins = (() => { try { return [new URL(entry.url).origin]; } catch { return []; } })();
+  const refererVariants = [...new Set([entry.referer || '', ...origins, ''])].filter((r) => r !== undefined) as string[];
+  for (const referer of refererVariants) {
+   try {
+    const headers: Record<string, string> = { 'User-Agent': entry.userAgent || this.UA, 'Accept': '*/*' };
+    if (referer) headers['Referer'] = referer;
+    const res = await fetch(entry.url, { headers, redirect: 'follow', signal: AbortSignal.timeout(7000) });
+    if (!res.ok) continue;
+    const type = (res.headers.get('content-type') || '').toLowerCase();
+    if (type.includes('video/') || type.includes('audio/')) return true;
+    const head = (await res.text()).slice(0, 800);
+    if (/#EXTM3U|#EXT-X|m3u8|\.mpd|<MPD/i.test(head)) return true;
+   } catch { continue; }
+  }
+  return false;
  }
 }
 
@@ -749,6 +760,143 @@ class EpicPool {
 
 async function loadEpicEntries(limit = 60): Promise<PlaylistEntry[]> {
  try { return (await EpicPool.slice(limit)) as PlaylistEntry[]; } catch { return []; }
+}
+
+// --- LIVETV SCRAPER (second sports source) ---
+// livetv.sx is a public aggregator listing every upcoming/live match worldwide
+// (500+ events on one page). Pipeline: allupcomingsports -> eventinfo pages ->
+// webplayer2.php player pages -> m3u8/embed extraction + embed recursion.
+// Everything found is merged into the same rolling pool as EpicSport, so the
+// similarity engine attaches its feeds to ESPN events automatically.
+class LivetvScraper {
+ private static readonly UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+ private static readonly INDEX = 'https://livetv.sx/enx/allupcomingsports/';
+ private static isStreamUrl(url: string): boolean {
+  const value = url.toLowerCase();
+  if (!/^https?:\/\//.test(value)) return false;
+  if (/\.(jpg|jpeg|png|gif|css|js|woff2?|ttf|svg)(\?|$)/.test(value)) return false;
+  return /\.m3u8(\?|$)|\.mpd(\?|$)|\.mp4(\?|$)/.test(value);
+ }
+
+ private static async fetchDocument(url: string, referer?: string): Promise<string> {
+  const headers: Record<string, string> = {
+   'User-Agent': this.UA,
+   'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8',
+   'Accept-Language': 'en-US,en;q=0.9',
+   'Connection': 'keep-alive'
+  };
+  if (referer) headers['Referer'] = referer;
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return await response.text();
+ }
+
+ // "Afghanistan &ndash; Zimbabwe Live Stream | Test, 14.11.2026 | ... | LiveTV"
+ // -> "Afghanistan – Zimbabwe" (team names must survive for similarity matching)
+ private static cleanEventTitle(raw: string): string {
+  let title = String(raw || '').replace(/&ndash;/gi, '\u2013').replace(/&amp;/gi, '&').replace(/\s+/g, ' ').trim();
+  title = title.split(/\s\|\s/)[0] || title; // drop "Test, 14.11.2026 | Watch online / LiveTV"
+  title = title.replace(/\s*[-–—]\s*Live\s*Stream.*$/i, '').replace(/\s*Live\s*Stream.*$/i, '').trim();
+  return title.slice(0, 120);
+ }
+
+ // One event page -> { title, player URLs } ; player hrefs are root-relative
+ // (/webplayer2.php?...) served by the livetvNNN.me mirror of that event page.
+ private static parseEventPage(html: string, pageUrl: string): { title: string; players: string[] } {
+  const pageTitle = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] || '';
+  const title = this.cleanEventTitle(pageTitle) || 'LiveTV Event';
+  const players: string[] = [];
+  const seen = new Set<string>();
+  const base = new URL(pageUrl);
+  const mirror = /^https?:\/\/[a-z0-9]*livetv[0-9]+\.me/.exec(pageUrl)?.[0] || `${base.protocol}//livetv916.me`;
+  const regex = /(?:href="|webplayer2\.php\?)((?:\/)?webplayer2\.php\?[^"'\s>]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(html)) !== null) {
+   const raw = m[1].startsWith('/') ? m[1] : `/webplayer2.php?${m[1]}`;
+   const abs = raw.replace(/&amp;/g, '&');
+   if (seen.has(abs)) continue;
+   // youtube = official league channel embeds (not playable by hls.js),
+   // acestream = p2p torrents (not playable in a browser) — skip both.
+   if (/(?:^|[?&])t=(?:youtube|acestream)&?/i.test(abs)) continue;
+   seen.add(abs);
+   try { players.push(new URL(abs, mirror).toString()); } catch {}
+  }
+  return { title, players };
+ }
+
+ // Player page -> streams (direct manifests + one iframe hop for wrappers)
+ private static async extractFromPlayer(playerUrl: string, referer: string, title: string, out: Map<string, PlaylistEntry>, depth: number): Promise<void> {
+  let html = '';
+  try { html = await this.fetchDocument(playerUrl, referer); } catch { return; }
+  const grab = (raw: string) => {
+   let url = raw.replace(/&amp;/g, '&');
+   // Protocol-relative manifests (//host/hls/...) live in JSON blobs like
+   // window.__p2pPlayer = {"stream":"//..."} — normalize to https.
+   if (url.startsWith('//')) url = `https:${url}`;
+   if (!this.isStreamUrl(url) || out.has(url)) return;
+   out.set(url, { url, title, logo: '', group: 'LiveTV', tvgId: '', country: '', userAgent: this.UA, referer: playerUrl });
+  };
+  let m: RegExpExecArray | null;
+  const manifest = /(?:https?:)?\/\/[^\s"'<>|]+\.(?:m3u8|mpd|mp4)(?:\?[^\s"'<>|]*)?/gi;
+  while ((m = manifest.exec(html)) !== null) grab(m[0]);
+  const iframes: string[] = [];
+  const iframeRegex = /<iframe[^>]*(?:data-src|src)\s*=\s*["']([^"']+)["']/gi;
+  while ((m = iframeRegex.exec(html)) !== null) {
+   let src = m[1].replace(/&amp;/g, '&');
+   if (src.startsWith('//')) src = `https:${src}`;
+   if (!/^https?:\/\//.test(src)) continue;
+   if (/ads?\./i.test(src) || /banner/i.test(src)) continue;
+   iframes.push(src);
+  }
+  if (depth < 1) {
+   for (const iframe of iframes) {
+    if (this.isStreamUrl(iframe)) { grab(iframe); continue; }
+    await this.extractFromPlayer(iframe, playerUrl, title, out, depth + 1).catch(() => {});
+   }
+  }
+ }
+
+ static async scrape(maxEvents = EPIC_SCAN_MAX_MATCHES): Promise<PlaylistEntry[]> {
+  try {
+   const index = await this.fetchDocument(this.INDEX);
+   const ids = new Map<string, string>();
+   const linkRegex = /eventinfo\/(\d+)_[a-z0-9_-]+/gi;
+   let m: RegExpExecArray | null;
+   while ((m = linkRegex.exec(index)) !== null) {
+    if (ids.has(m[1])) continue;
+    ids.set(m[1], `https://livetv.sx/enx/${m[0]}`);
+    if (ids.size >= maxEvents) break;
+   }
+   if (ids.size === 0) return [];
+   console.log(`[LIVETV] Index -> ${ids.size} event page(s)`);
+   const out = new Map<string, PlaylistEntry>();
+   const eventList = [...ids.values()];
+   const batch = 6;
+   for (let i = 0; i < eventList.length; i += batch) {
+    await Promise.all(eventList.slice(i, i + batch).map(async (eventUrl) => {
+     try {
+      const eventHtml = await this.fetchDocument(eventUrl, this.INDEX);
+      const { title, players } = this.parseEventPage(eventHtml, eventUrl);
+      // Player hrefs are root-relative; the event page itself names the
+      // serving mirror (livetvNNN.me rotates), fall back to a known one.
+      const mirror = (/https?:\/\/[a-z0-9]*livetv[0-9]+\.me/.exec(eventHtml)?.[0]) || 'https://livetv916.me';
+      for (const player of players.slice(0, 3)) {
+       const abs = player.startsWith('http') ? player.replace(/^https?:\/\/livetv916\.me/, mirror) : new URL(player, mirror).toString();
+       await this.extractFromPlayer(abs, eventUrl, title, out, 0);
+      }
+     } catch {}
+    }));
+   }
+   const results = [...out.values()];
+   console.log(`[LIVETV] Deep-link harvest complete: ${results.length} stream(s)`);
+   const working = await EpicSportScraper.validate(results);
+   console.log(`[LIVETV] Health-check: ${working.length}/${results.length} stream(s) alive`);
+   return working;
+  } catch (e) {
+   console.warn(`[LIVETV] Scan failed: ${e}`);
+   return [];
+  }
+ }
 }
 
 // --- PROVIDERS & CATALOG ---
@@ -1181,14 +1329,14 @@ function epicEventScore(title: string, event: SportsEvent): number {
 // so one match exposes several servers, including from unknown scraped sources.
 async function mergeEpicServers(events: SportsEvent[]): Promise<void> {
  if (!events.length) return;
- let epicEntries: PlaylistEntry[] = [];
- try {
-  epicEntries = await loadEpicEntries(60);
-  if (!epicEntries.length) {
-   void EpicSportScraper.scrape(12)
-   .then((found) => { if (found.length) return EpicPool.merge(found); })
-   .catch(() => {});
-  }
+   let epicEntries: PlaylistEntry[] = [];
+  try {
+   epicEntries = await loadEpicEntries(60);
+   if (!epicEntries.length) {
+    void EpicSportScraper.scrape(EPIC_SCAN_MAX_MATCHES)
+    .then((found) => { if (found.length) return EpicPool.merge(found); })
+    .catch(() => {});
+   }
  } catch { return; }
  if (!epicEntries.length) return;
  let added = 0;
@@ -2361,7 +2509,7 @@ const describeEpic = (entry: PlaylistEntry): string => {
 fastify.get('/api/v1/epic-scan', async (request, reply) => {
  try {
  const { limit, refresh } = request.query as { limit?: string; refresh?: string };
- const maxMatches = Math.max(1, Math.min(40, Number.parseInt(limit || '12', 10) || 12));
+  const maxMatches = Math.max(1, Math.min(60, Number.parseInt(limit || String(EPIC_SCAN_MAX_MATCHES), 10) || EPIC_SCAN_MAX_MATCHES));
  const renderEpic = (data: PlaylistEntry[], source: string) => ({ status: 'success', source, timestamp: new Date().toISOString(), count: data.length, data: data.map((entry, index) => ({
  id: `epic-${index}`,
  category: 'SPORTS' as const,
@@ -2505,11 +2653,11 @@ fastify.get('/api/v1/empire', async (request, reply) => {
   epicEntries = await loadEpicEntries(60);
   } else {
   if (epicMode === 'auto') epicEntries = await loadEpicEntries(60);
-  if (!epicEntries.length) {
-  void EpicSportScraper.scrape(12)
-  .then((found) => { if (found.length) return EpicPool.merge(found); })
-  .catch(() => {});
-  console.log('[Empire] EpicSport pool empty — scanning in background, catalog channels served now');
+   if (!epicEntries.length) {
+   void EpicSportScraper.scrape(EPIC_SCAN_MAX_MATCHES)
+   .then((found) => { if (found.length) return EpicPool.merge(found); })
+   .catch(() => {});
+   console.log('[Empire] EpicSport pool empty — scanning in background, catalog channels served now');
   }
   }
  for (const [index, entry] of epicEntries.entries()) {
@@ -2582,7 +2730,7 @@ const start = async () => {
  // the results into the rolling pool — links accumulate, stale ones get pruned.
  const epicCycle = async () => {
   try {
-   const found = await EpicSportScraper.scrape(12);
+    const found = await EpicSportScraper.scrape(EPIC_SCAN_MAX_MATCHES);
    if (found.length) {
     const size = await EpicPool.merge(found);
     console.log(`[EPIC] Pool merged -> ${size} healthy link(s)`);
@@ -2595,6 +2743,21 @@ const start = async () => {
  void epicCycle();
  const epicWarmTimer = setInterval(epicCycle, 5 * 60 * 1000);
  epicWarmTimer.unref();
+ // Second sports source: livetv.sx. Every 10 min, staggered 2.5 min from the
+ // EpicSport cycle so the two scans never overlap on the 512 MB instance.
+ const livetvCycle = async () => {
+  try {
+   const found = await LivetvScraper.scrape(Math.max(EPIC_SCAN_MAX_MATCHES, 60));
+   if (found.length) {
+    const size = await EpicPool.merge(found);
+    console.log(`[LIVETV] Pool merged -> ${size} healthy link(s)`);
+   }
+  } catch (e) { console.warn(`[LIVETV] Warm cycle failed: ${e}`); }
+ };
+ const livetvWarmTimer = setInterval(livetvCycle, 10 * 60 * 1000);
+ livetvWarmTimer.unref();
+ const livetvKick = setTimeout(() => { void livetvCycle(); }, 150 * 1000);
+ livetvKick.unref();
  // Link Doctor: drains client reports, repairs/prunes links, sweeps the pool.
  void runLinkDoctor();
  const doctorTimer = setInterval(() => { void runLinkDoctor(); }, DOCTOR_INTERVAL_MS);

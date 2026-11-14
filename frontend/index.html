@@ -436,6 +436,14 @@ main.view.active { display: block; }
   color: #fff; background: rgba(10,14,26,.55); backdrop-filter: blur(4px);
 }
 .wide-btn:active { background: rgba(109,92,255,.7); }
+.pip-btn {
+  position: absolute; top: 10px; right: 54px; z-index: 8;
+  width: 38px; height: 38px; border-radius: 11px;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; background: rgba(10,14,26,.55); backdrop-filter: blur(4px);
+}
+.pip-btn:active { background: rgba(109,92,255,.7); }
+.pip-btn.active { background: rgba(109,92,255,.85); }
 .fs-ad {
   display: none; position: absolute; left: 50%; transform: translateX(-50%);
   bottom: 72px; z-index: 9; width: 320px; height: 50px; overflow: hidden;
@@ -787,6 +795,9 @@ body.tv-mode .fs-ad { display: flex; justify-content: center; }
   <div class="sheet" role="dialog" aria-label="Player">
     <div class="player-wrap" id="playerWrap">
       <video id="mainVideo" controls playsinline></video>
+      <button class="pip-btn" id="pipBtn" aria-label="Picture in picture">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor" stroke="none"/></svg>
+      </button>
       <button class="wide-btn" id="wideBtn" aria-label="Widescreen (video + ads)">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
       </button>
@@ -1222,6 +1233,50 @@ document.addEventListener('fullscreenchange', () => {
     }
   }
 });
+
+// ---------- PICTURE IN PICTURE ----------
+// Floats the live stream in a small always-on-top window so the user can keep
+// browsing the catalog (or use other apps) while watching. Android Chrome and
+// desktop support the standard API; iPad Safari uses the webkit mode API.
+const pipBtn = document.getElementById('pipBtn');
+function pipSupported(video) {
+  if (!video) return false;
+  if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') return true;
+  return typeof video.webkitSetPresentationMode === 'function';
+}
+if (pipBtn) {
+  pipBtn.addEventListener('click', async () => {
+    const video = el.video;
+    if (!video || !pipSupported(video)) { showToast('Picture-in-picture is not available on this device', 'error'); return; }
+    try {
+      if (document.pictureInPictureElement === video) {
+        await document.exitPictureInPicture();
+      } else if (video.webkitSetPresentationMode) {
+        video.webkitSetPresentationMode(video.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
+      } else {
+        await video.requestPictureInPicture();
+      }
+    } catch (e) { showToast('Picture-in-picture was blocked by the browser', 'error'); }
+  });
+  if (el.video) {
+    const inPip = () => document.pictureInPictureElement === el.video || el.video.webkitPresentationMode === 'picture-in-picture';
+    const syncPip = () => {
+      pipBtn.classList.toggle('active', inPip());
+      // PiP window closed while the player sheet is hidden -> the user is done
+      // watching; tear the stream down so nothing keeps consuming data.
+      if (!inPip() && !el.modal.classList.contains('active')) resetVideo();
+    };
+    el.video.addEventListener('enterpictureinpicture', syncPip);
+    el.video.addEventListener('leavepictureinpicture', syncPip);
+  }
+}
+
+// PiP state check shared with closeModal (declared after the PiP block).
+function pipActive() {
+  const video = el.video;
+  if (!video) return false;
+  return document.pictureInPictureElement === video || video.webkitPresentationMode === 'picture-in-picture';
+}
 
 // ---------- HELPERS ----------
 function escapeHtml(value) {
@@ -2075,7 +2130,10 @@ function closeModal() {
   el.modal.setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
   stopCountdown();
-  resetVideo();
+  // Picture-in-picture: keep the stream alive in the floating window — the
+  // user just wants to browse while watching. It is stopped when the PiP
+  // window itself closes (listener in the PiP section).
+  if (!pipActive()) resetVideo();
   document.body.classList.remove('tv-mode');
   state.queue = [];
   state.queueIndex = 0;
