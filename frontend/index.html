@@ -444,6 +444,16 @@ main.view.active { display: block; }
 }
 .pip-btn:active { background: rgba(109,92,255,.7); }
 .pip-btn.active { background: rgba(109,92,255,.85); }
+.pip-ad {
+  position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%);
+  z-index: 9999; width: 320px; padding: 10px 10px 8px; border-radius: 14px;
+  background: rgba(10,14,26,.94); box-shadow: 0 8px 30px rgba(0,0,0,.45);
+}
+.pip-ad-head {
+  display: flex; justify-content: space-between; margin-bottom: 6px;
+  font-size: 11px; color: #9aa4b8; text-transform: uppercase; letter-spacing: .08em;
+}
+.pip-ad-slot { width: 320px; height: 50px; overflow: hidden; }
 .fs-ad {
   display: none; position: absolute; left: 50%; transform: translateX(-50%);
   bottom: 72px; z-index: 9; width: 320px; height: 50px; overflow: hidden;
@@ -835,6 +845,12 @@ body.tv-mode .fs-ad { display: flex; justify-content: center; }
 </div>
 
 <div id="toastContainer"></div>
+
+<!-- PIP AD OVERLAY — shows for ~2s when the PiP ad cycle fires -->
+<div class="pip-ad" id="pipAdOverlay" hidden>
+  <div class="pip-ad-head"><span>Ad</span><span>StreamHunt</span></div>
+  <div class="pip-ad-slot" id="pipAdSlot"></div>
+</div>
 
 <!-- INSTALL PROMPT — appears when the app is not installed -->
 <div class="install-banner" id="installBanner" role="dialog" aria-label="Install StreamHunt" hidden>
@@ -1264,10 +1280,11 @@ if (pipBtn) {
       pipBtn.classList.toggle('active', inPip());
       // PiP window closed while the player sheet is hidden -> the user is done
       // watching; tear the stream down so nothing keeps consuming data.
-      if (!inPip() && !el.modal.classList.contains('active')) resetVideo();
+      // During the PiP ad cycle the exit is OURS, not the user's — never reset.
+      if (!inPip() && !el.modal.classList.contains('active') && !pipAdActive) resetVideo();
     };
-    el.video.addEventListener('enterpictureinpicture', syncPip);
-    el.video.addEventListener('leavepictureinpicture', syncPip);
+    el.video.addEventListener('enterpictureinpicture', () => { syncPip(); startPipAdCycle(); });
+    el.video.addEventListener('leavepictureinpicture', () => { if (!pipAdActive) stopPipAdCycle(); syncPip(); });
   }
 }
 
@@ -1276,6 +1293,79 @@ function pipActive() {
   const video = el.video;
   if (!video) return false;
   return document.pictureInPictureElement === video || video.webkitPresentationMode === 'picture-in-picture';
+}
+
+// ---------- PIP AD CYCLE ----------
+// Classic video PiP renders ONLY video pixels — no DOM overlay can ever appear
+// inside the floating window. Monetization trick: while the stream floats, every
+// 60s we exit PiP for a 2-second in-app ad overlay, then re-open the floating
+// window. Playback never stops; the ad earns a genuine viewable impression.
+const PIP_AD_EVERY_MS = 60 * 1000;
+const PIP_AD_SHOW_MS = 2 * 1000;
+let pipAdTimer = null;
+let pipAdActive = false;
+let pipAdRestore = false;
+
+function pipExit() {
+  if (document.pictureInPictureElement) return document.exitPictureInPicture().catch(() => {});
+  if (el.video && el.video.webkitSetPresentationMode) el.video.webkitSetPresentationMode('inline');
+  return Promise.resolve();
+}
+function pipEnter() {
+  if (el.video && document.pictureInPictureEnabled && typeof el.video.requestPictureInPicture === 'function') {
+    return el.video.requestPictureInPicture().catch(() => {
+      // Re-entering needs a fresh user gesture — arm the next tap to restore.
+      pipAdRestore = true;
+      showToast('Tap anywhere to bring back picture-in-picture');
+    });
+  }
+  if (el.video && el.video.webkitSetPresentationMode) { el.video.webkitSetPresentationMode('picture-in-picture'); return Promise.resolve(); }
+  pipAdRestore = true;
+  return Promise.resolve();
+}
+
+function showPipAd() {
+  const overlay = document.getElementById('pipAdOverlay');
+  if (!overlay) return;
+  pipAdActive = true;
+  overlay.hidden = false;
+  remountBannerAd('pipAdSlot');
+}
+function hidePipAd() {
+  const overlay = document.getElementById('pipAdOverlay');
+  if (overlay) overlay.hidden = true;
+  const host = document.getElementById('pipAdSlot');
+  if (host) host.innerHTML = '';
+  pipAdActive = false;
+}
+
+function startPipAdCycle() {
+  stopPipAdCycle();
+  pipAdTimer = setInterval(() => {
+    if (document.hidden || pipAdActive || !pipActive()) return;
+    pipExit().then(() => {
+      showPipAd();
+      setTimeout(() => { hidePipAd(); pipEnter(); }, PIP_AD_SHOW_MS);
+    });
+  }, PIP_AD_EVERY_MS);
+}
+function stopPipAdCycle() {
+  if (pipAdTimer) { clearInterval(pipAdTimer); pipAdTimer = null; }
+  if (pipAdActive) hidePipAd();
+}
+
+// Tap anywhere restores the floating window after a gesture-gated re-entry.
+document.addEventListener('click', () => {
+  if (!pipAdRestore) return;
+  pipAdRestore = false;
+  if (pipActive()) return;
+  pipEnter();
+}, true);
+
+// Tapping the ad itself skips the rest of the 2s and returns to PiP instantly.
+const pipAdOverlay = document.getElementById('pipAdOverlay');
+if (pipAdOverlay) {
+  pipAdOverlay.addEventListener('click', () => { hidePipAd(); pipEnter(); });
 }
 
 // ---------- HELPERS ----------
