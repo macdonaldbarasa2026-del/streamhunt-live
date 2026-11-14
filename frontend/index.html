@@ -795,6 +795,7 @@ body.tv-mode .fs-ad { display: flex; justify-content: center; }
         <div class="c-title" id="countdownTitle">Loading…</div>
         <div class="c-label">Preparing your stream — starts in</div>
         <div class="c-num" id="countdownNum">4</div>
+        <div class="ad-slot" id="countdownAd"></div>
         <button class="c-skip" id="countdownSkip">▶ Watch now</button>
       </div>
       <!-- Overlay ad: only rendered while widescreen/fullscreen is active -->
@@ -1027,8 +1028,20 @@ function remountBannerAd(hostId) {
   if (!host) return;
   // Viewport gate: never mount (or count) an impression the user cannot see —
   // protects the account from network-side fraud flags and saves cycles.
+  // Host not laid out yet (modal just opened, sheet animating, view switching):
+  // retry over the next frames instead of silently dropping the ad.
   const rect = host.getBoundingClientRect();
-  if (rect.width === 0 || rect.bottom < 0 || rect.top > window.innerHeight) return;
+  if (rect.width === 0 || rect.bottom < 0 || rect.top > window.innerHeight) {
+    const tries = Number(host.dataset.adRetry) || 0;
+    if (tries < 20) {
+      host.dataset.adRetry = String(tries + 1);
+      requestAnimationFrame(() => remountBannerAd(hostId));
+      return;
+    }
+    host.dataset.adRetry = '0';
+    return;
+  }
+  host.dataset.adRetry = '0';
   const frame = document.createElement('iframe');
   frame.width = 320;
   frame.height = 50;
@@ -1089,7 +1102,11 @@ function updateTvMode() {
   if (!el.modal || !playerWrap) return;
   const watching = el.modal.classList.contains('active');
   const landscape = window.innerWidth > window.innerHeight;
-  const touch = window.matchMedia('(pointer: coarse)').matches;
+  // Broad touch detection: maxTouchPoints covers all real phones/tablets,
+  // pointer:coarse is the fallback for exotic devices. Never gate on one alone.
+  const touch = navigator.maxTouchPoints > 0
+    || window.matchMedia('(pointer: coarse)').matches
+    || window.matchMedia('(any-pointer: coarse)').matches;
   const on = watching && landscape && touch && document.fullscreenElement !== playerWrap;
   const was = document.body.classList.contains('tv-mode');
   if (on === was) return;
@@ -1102,6 +1119,10 @@ function updateTvMode() {
 }
 window.addEventListener('resize', updateTvMode);
 window.addEventListener('orientationchange', () => setTimeout(updateTvMode, 150));
+window.addEventListener('load', updateTvMode);
+if (window.screen && screen.orientation && typeof screen.orientation.addEventListener === 'function') {
+  screen.orientation.addEventListener('change', () => setTimeout(updateTvMode, 150));
+}
 
 function refreshAdBanners() {
   if (document.hidden) return;
@@ -1144,9 +1165,20 @@ document.addEventListener('visibilitychange', () => {
 // Our own button fullscreens the player-wrap container instead — the overlay
 // ad rides along, so widescreen watching stays monetized.
 const wideBtn = document.getElementById('wideBtn');
+function lockLandscape() {
+  if (screen.orientation && typeof screen.orientation.lock === 'function') {
+    screen.orientation.lock('landscape').catch(() => {});
+  }
+}
+function unlockOrientation() {
+  if (screen.orientation && typeof screen.orientation.unlock === 'function') {
+    try { screen.orientation.unlock(); } catch (e) {}
+  }
+}
 if (wideBtn && playerWrap) {
   wideBtn.addEventListener('click', () => {
     if (document.fullscreenElement === playerWrap) {
+      unlockOrientation();
       document.exitFullscreen().catch(() => {});
       return;
     }
@@ -1155,8 +1187,14 @@ if (wideBtn && playerWrap) {
       return;
     }
     const p = playerWrap.requestFullscreen();
-    if (p && p.catch) p.catch(() => showToast('Widescreen was blocked by the browser', 'error'));
+    if (p && p.then) p.then(lockLandscape).catch(() => showToast('Widescreen was blocked by the browser', 'error'));
+    else lockLandscape();
   });
+  // Double-tap the video — the familiar YouTube-style gesture — jumps straight
+  // to full-screen landscape with the ad riding along.
+  if (el.video) {
+    el.video.addEventListener('dblclick', () => { wideBtn.click(); });
+  }
 }
 
 document.addEventListener('fullscreenchange', () => {
@@ -1167,6 +1205,7 @@ document.addEventListener('fullscreenchange', () => {
     remountBannerAd('playerFsAd');
   } else {
     if (wideBtn) wideBtn.classList.remove('active');
+    unlockOrientation();
     // TV mode still active after leaving fullscreen — keep feeding the overlay.
     if (document.body.classList.contains('tv-mode')) {
       remountBannerAd('playerFsAd');
@@ -1902,6 +1941,8 @@ function stopCountdown() {
   if (state.countdownTimer) { clearInterval(state.countdownTimer); state.countdownTimer = null; }
   const overlay = document.getElementById('countdownOverlay');
   if (overlay) overlay.classList.remove('show');
+  const cAd = document.getElementById('countdownAd');
+  if (cAd) cAd.innerHTML = '';
 }
 
 function beginPlayback() {
@@ -1918,6 +1959,9 @@ function startCountdown(seconds = 4) {
   num.textContent = String(seconds);
   overlay.classList.add('show');
   overlay.setAttribute('aria-hidden', 'false');
+  // Ad mounts on the very first frame of the countdown — the user sees it
+  // instantly, on every screen size, every time they tap Watch.
+  remountBannerAd('countdownAd');
   el.spinner.style.display = 'none';
   let remaining = seconds;
   state.countdownTimer = setInterval(() => {
