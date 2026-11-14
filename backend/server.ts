@@ -1032,21 +1032,44 @@ function teamMatchScore(text: string, team?: SportsTeam): number {
 
 // Detect the sport a source title belongs to so competition-only fillers
 // never attach a cricket page to a football event (football==soccer).
+// Soccer and (American) football must be distinct: NFL event must not
+// accept a soccer channel and vice versa. Unknown -> '' (generic feed,
+// allowed as network-coverage fallback).
 function sportContext(text: string): string {
   const value = normalizeText(text);
   if (/cricket|odi|t20/.test(value)) return 'cricket';
+  if (/\bdarts\b/.test(value)) return 'darts';
+  if (/snooker|billiard/.test(value)) return 'cue';
+  if (/\bnfl\b|american football|college football/.test(value)) return 'americanfootball';
   if (/\bfootball\b|\bsoccer\b|laliga|serie a|bundesliga|ligue 1|premier league|eredivisie|brasileir|\bepl\b|\bmls\b/.test(value)) return 'football';
   if (/basketball|\bnba\b|\bwnba\b|ncaa/.test(value)) return 'basketball';
-  if (/\bnfl\b|american football|college football/.test(value)) return 'football';
   if (/rugby|six nations|champions cup/.test(value)) return 'rugby';
   if (/\bmlb\b|baseball/.test(value)) return 'baseball';
   if (/\bnhl\b|ice hockey|hockey/.test(value)) return 'icehockey';
-  if (/\bufc\b|mma|fight/.test(value)) return 'mma';
+  if (/mma|\bufc\b|fight|boxing|combat|wrestling|wwe/.test(value)) return 'mma';
   if (/tennis|\batp\b|\bwta\b/.test(value)) return 'tennis';
   if (/golf|pga/.test(value)) return 'golf';
-  if (/\bf1\b|formula|racing/.test(value)) return 'racing';
+  if (/\bf1\b|formula|motogp|nascar|racing/.test(value)) return 'racing';
+  if (/cycling|velo|tour de france/.test(value)) return 'cycling';
+  if (/volleyball/.test(value)) return 'volleyball';
+  if (/handball/.test(value)) return 'handball';
   return '';
 }
+
+// ESPN event sport -> sportContext value it is allowed to accept.
+const EVENT_SPORT_CONTEXT: Record<string, string> = {
+  soccer: 'football',
+  football: 'americanfootball',
+  basketball: 'basketball',
+  baseball: 'baseball',
+  hockey: 'icehockey',
+  mma: 'mma',
+  tennis: 'tennis',
+  racing: 'racing',
+  golf: 'golf',
+  rugby: 'rugby',
+  cricket: 'cricket'
+};
 
 function leagueMatchScore(text: string, event: SportsEvent): number {
   const league = normalizeText(event.league);
@@ -1168,25 +1191,35 @@ class SportsFinder {
  const brands = Array.from(new Set(event.broadcasts.map(brandOf).filter(Boolean)));
   const preferredNetworks = new Set(event.broadcasts.map((name) => matchOfficialNetwork(name)?.id).filter(Boolean) as string[]);
   const leagueTokens = leagueTokensFor(event.league);
-  const broadcastNames = event.broadcasts.map((name) => normalizeText(name)).filter(Boolean);
-  const broadcastNumbers = event.broadcasts.map(channelNumber).filter(Boolean);
-  let scored = index.map(({ entry, text, network, sports, https }) => {
-  const entryTitle = normalizeText(ScrapeEngine.cleanTitle(entry.title));
-  let score = 0;
-  if (network && preferredNetworks.has(network)) score += 100;
-  if (entryTitle && broadcastNames.includes(entryTitle)) score += 200;
-  if (sports && brands.some((brand) => text.includes(brand))) score += 40;
-  if (sports && broadcastNames.some((name) => text.includes(name))) score += 30;
-  if (sports && leagueTokens.some((token) => text.includes(token))) score += 10;
-  if (sports) {
-   const entryNumber = channelNumber(entry.title);
-   if (broadcastNumbers.length && entryNumber && !broadcastNumbers.includes(entryNumber)) score -= 80;
-   else if (broadcastNumbers.length && !entryNumber) score -= 25;
-  }
-  if (score > 0 && https) score += 2;
-  if (score > 0 && entry.logo) score += 1;
-  return { entry, score };
- }).filter((item) => item.score > 0).sort((a, b) => b.score - a.score);
+   const broadcastNames = event.broadcasts.map((name) => normalizeText(name)).filter(Boolean);
+   const broadcastNumbers = event.broadcasts.map(channelNumber).filter(Boolean);
+   const eventContext = EVENT_SPORT_CONTEXT[event.sport] || '';
+   let scored = index.map(({ entry, text, network, sports, https }) => {
+   const entryTitle = normalizeText(ScrapeEngine.cleanTitle(entry.title));
+   // Cross-sport guard: a channel that is clearly airing a different sport
+   // (e.g. "DAZN Darts" on an NBA card) must never be attached — this is what
+   // made team-vs-team cards play unrelated content.
+   const entryContext = sportContext(text);
+   if (entryContext && eventContext && entryContext !== eventContext) return { entry, score: 0, tier: 0 };
+   let score = 0;
+   if (network && preferredNetworks.has(network)) score += 100;
+   if (entryTitle && broadcastNames.includes(entryTitle)) score += 200;
+   if (sports && brands.some((brand) => text.includes(brand))) score += 40;
+   if (sports && broadcastNames.some((name) => text.includes(name))) score += 30;
+   if (sports && leagueTokens.some((token) => text.includes(token))) score += 25;
+   if (entryContext && entryContext === eventContext) score += 40;
+   if (sports) {
+    const entryNumber = channelNumber(entry.title);
+    if (broadcastNumbers.length && entryNumber && !broadcastNumbers.includes(entryNumber)) score -= 80;
+    else if (broadcastNumbers.length && !entryNumber) score -= 25;
+   }
+   if (score > 0 && https) score += 2;
+   if (score > 0 && entry.logo) score += 1;
+   // Tier ordering: exact broadcast-name hits first, then sport-relevant
+   // channels, then generic network feeds (brand-only matches).
+   const tier = entryTitle && broadcastNames.includes(entryTitle) ? 3 : entryContext ? 2 : 1;
+   return { entry, score, tier };
+  }).filter((item) => item.score > 0).sort((a, b) => (b.tier - a.tier) || (b.score - a.score));
   for (const { entry } of scored.slice(0, 24)) enqueueStreamProbe(entry.url);
   // Resilience: never drop a stream just because the background probe has not
   // finished yet — only drop confirmed-dead ones. The player's fallback chain
@@ -1201,11 +1234,22 @@ class SportsFinder {
   } else {
    scored = []; // Do NOT dump unrelated sports channels (e.g. car racing) into unmatched matches!
   }
-  const streams: SportsStream[] = [];
-  const seen = new Set<string>();
-  for (const { entry } of scored) {
-   if (seen.has(entry.url)) continue; seen.add(entry.url);
-   const channelTitle = ScrapeEngine.cleanTitle(entry.title);
+   const streams: SportsStream[] = [];
+   const seen = new Set<string>();
+   // Cap channels per network so one brand (e.g. every DAZN regional feed)
+   // cannot flood a card with lookalike options — leave room for others.
+   const MAX_PER_NETWORK = 3;
+   const networkCount = new Map<string, number>();
+   for (const { entry } of scored) {
+    if (seen.has(entry.url)) continue;
+    const entryNetwork = matchOfficialNetwork(ScrapeEngine.cleanTitle(entry.title))?.id || matchOfficialNetwork(entry.group || '')?.id || '';
+    if (entryNetwork) {
+     const count = networkCount.get(entryNetwork) || 0;
+     if (count >= MAX_PER_NETWORK) continue;
+     networkCount.set(entryNetwork, count + 1);
+    }
+    seen.add(entry.url);
+    const channelTitle = ScrapeEngine.cleanTitle(entry.title);
    streams.push({ id: `${event.id}-stream-${streams.length}`, title: channelTitle, thumbnailUrl: entry.logo || '', streamManifestUrl: entry.url, userAgent: entry.userAgent || '', referer: entry.referer || '', server: matchOfficialNetwork(channelTitle)?.name || 'IPTV' });
    if (streams.length >= 16) break;
   }
