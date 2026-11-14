@@ -729,7 +729,13 @@ class EpicPool {
   for (const entry of entries) if (entry.url) map.set(entry.url, { ...entry, seen: now });
   let list = [...map.values()];
   // Re-validate everything not seen recently; drop whatever no longer plays.
-  const stale = list.filter((e) => !e.seen || now - (e.seen || 0) > EPIC_STALE_MS);
+  // Links someone is actively watching (verified seconds ago via the proxy or
+  // the standby probe) are alive by definition — refresh their stamp without
+  // spending probe requests on an active viewing session.
+  const stale = list.filter((e) => (!e.seen || now - (e.seen || 0) > EPIC_STALE_MS) && !isStreamVerified(e.url));
+  for (const e of list) {
+   if ((!e.seen || now - (e.seen || 0) > EPIC_STALE_MS) && isStreamVerified(e.url)) e.seen = now;
+  }
   if (stale.length) {
    const alive = new Set((await EpicSportScraper.validate(stale)).map((e) => e.url));
    list = list.filter((e) => (e.seen && now - (e.seen || 0) <= EPIC_STALE_MS) || alive.has(e.url));
@@ -2034,8 +2040,10 @@ async function runLinkDoctor(): Promise<void> {
    }
   }
   // 3) Pool sweep: silently rotted links get quarantined (hidden but restorable).
+  // Links verified moments ago are being watched right now — sweeping them
+  // would only poke a live session; skip and let the next cycle handle them.
   const pool = await EpicPool.load();
-  const sweep = pool.slice(-DOCTOR_SWEEP_SIZE);
+  const sweep = pool.slice(-DOCTOR_SWEEP_SIZE).filter((e) => !isStreamVerified(e.url));
   if (sweep.length) {
    const alive = new Set((await EpicSportScraper.validate(sweep)).map((e) => e.url));
    for (const entry of sweep) {
@@ -2343,7 +2351,39 @@ fastify.get('/api/v1/proxy', async (request, reply) => {
  } catch (error) { console.log(`Proxy failed: ${error}`); return reply.code(502).send({ status: 'error', message: 'Upstream fetch failed' }); }
  });
 
-// 5b. STREAM HEALTH (inspect / clear the dead-stream cache)
+// 5b. STANDBY PROBE — the failover fuel pump.
+// While a stream plays, the CLIENT quietly checks ONE backup source per minute
+// through this endpoint, so the moment the playing link dies it can jump to an
+// alternative that was verified seconds ago. One tiny request per minute per
+// viewer — no scraping, no pool revalidation, no server overload.
+fastify.get('/api/v1/probe', async (request, reply) => {
+  const { url, ref, ua } = request.query as { url?: string; ref?: string; ua?: string };
+  if (!url || !/^https?:\/\//i.test(url)) return reply.code(400).send({ status: 'error', message: 'Invalid or missing url' });
+  if (!(await rateLimit(request.ip, 40))) return reply.code(429).send({ status: 'error', message: 'Too many probes' });
+  // A link someone is actively watching is alive by definition — never probe it.
+  if (isStreamVerified(url)) { markStreamVerified(url); return { status: 'success', alive: true, cached: true, url }; }
+  let alive = false;
+  try {
+    const headers: Record<string, string> = { 'User-Agent': ua || PROXY_USER_AGENTS[0], 'Accept': '*/*' };
+    if (ref) headers['Referer'] = ref;
+    const res = await fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(7000) });
+    if (res.ok) {
+      const type = (res.headers.get('content-type') || '').toLowerCase();
+      if (type.includes('video/') || type.includes('audio/')) {
+        alive = true;
+      } else {
+        const head = (await res.text()).slice(0, 800);
+        alive = /#EXTM3U|#EXT-X|m3u8|\.mpd|<MPD/i.test(head);
+      }
+    }
+    await res.body?.cancel().catch(() => undefined);
+  } catch { alive = false; }
+  if (alive) markStreamVerified(url);
+  // A failed probe never marks the link dead — that is one sample, not a verdict.
+  return { status: 'success', alive, url };
+});
+
+// 5c. STREAM HEALTH (inspect / clear the dead-stream cache)
 fastify.get('/api/v1/stream-health', async () => {
  const now = Date.now();
  const dead = [...deadStreams.entries()]

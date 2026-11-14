@@ -1002,6 +1002,7 @@ const state = {
   sourceAttempts: [],
   sourceIndex: 0,
   stallTimer: null,
+  standbyTimer: null,
   countdownTimer: null,
   cycleCount: 0,
   reportedUrls: new Set(),
@@ -1888,6 +1889,41 @@ function startStallWatchdog(token) {
   }, 4000);
 }
 
+// ---------- HOT-STANDBY HEALTH WATCH ----------
+// While a stream plays, the client quietly health-checks ONE backup source per
+// minute through the light /api/v1/probe endpoint. The moment the playing link
+// dies, failover jumps to an alternative verified seconds ago instead of a cold
+// guess. Cost: one tiny request per minute per viewer — nothing else touches
+// the playing link, so the session is never interfered with.
+function startStandbyWatch(token) {
+  stopStandbyWatch();
+  if (state.queue.length < 2) return;
+  let candidate = (state.queueIndex + 1) % state.queue.length;
+  state.standbyTimer = setInterval(() => {
+    if (token !== state.streamToken) { stopStandbyWatch(); return; }
+    if (document.hidden) return;
+    const item = state.queue[candidate];
+    candidate = (candidate + 1) % state.queue.length;
+    if (!item || !item.streamManifestUrl) return;
+    const params = new URLSearchParams({ url: item.streamManifestUrl });
+    if (item.referer) params.set('ref', item.referer);
+    if (item.userAgent) params.set('ua', item.userAgent);
+    fetch(`/api/v1/probe?${params.toString()}`)
+      .then((r) => r.json())
+      .then((data) => {
+        item.standbyAlive = Boolean(data && data.alive);
+        item.standbyAt = Date.now();
+      })
+      .catch(() => {});
+  }, 60000);
+}
+function stopStandbyWatch() {
+  if (state.standbyTimer) { clearInterval(state.standbyTimer); state.standbyTimer = null; }
+}
+function recentlyDeadStandby(item) {
+  return Boolean(item && item.standbyAt && Date.now() - item.standbyAt < 90000 && item.standbyAlive === false);
+}
+
 function reportFailedSource(item) {
   const url = item && item.streamManifestUrl;
   if (!url || state.reportedUrls.has(url)) return;
@@ -1904,6 +1940,7 @@ function reportFailedSource(item) {
 function resetVideo() {
   clearStreamTimer();
   stopStallWatchdog();
+  stopStandbyWatch();
   state.streamToken += 1;
   if (state.hls) { state.hls.destroy(); state.hls = null; }
   el.qualityPills.innerHTML = '';
@@ -1986,6 +2023,7 @@ function tryPlaybackSource(token) {
       el.video.play().catch(() => {});
       state.cycleCount = 0;
       startStallWatchdog(token);
+      startStandbyWatch(token);
     });
     hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
       if (token !== state.streamToken) return;
@@ -2025,6 +2063,7 @@ function tryPlaybackSource(token) {
       el.video.play().catch(() => {});
       state.cycleCount = 0;
       startStallWatchdog(token);
+      startStandbyWatch(token);
     }, { once: true });
     el.video.addEventListener('error', fail, { once: true });
     el.video.play().catch(() => {});
@@ -2093,6 +2132,11 @@ async function handleStreamFailure() {
   stopStallWatchdog();
   if (state.queueIndex + 1 < state.queue.length) {
     state.queueIndex += 1;
+    // Jump smart: skip backups the standby watch saw dead less than 90s ago —
+    // land on a source that was verified alive seconds before the jump.
+    while (state.queueIndex + 1 < state.queue.length && recentlyDeadStandby(state.queue[state.queueIndex])) {
+      state.queueIndex += 1;
+    }
     showToast(`Source unavailable — trying backup ${state.queueIndex + 1} of ${state.queue.length}…`);
     playQueueItem();
     return;
