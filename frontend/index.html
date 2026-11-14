@@ -1040,20 +1040,19 @@ const el = {
   musicRail: document.getElementById('musicRail')
 };
 
-// ---------- AD BANNER IMPRESSION REFRESH ----------
-// In a Single Page App (SPA), visitors navigate channels, sports, and music without page reloads.
-// Without active remounting, an entire multi-hour user session only registers 1 single impression.
-// We remount the visible 320x50 banner on tab switches (throttled), on an active 90s timer, and
-// fresh every time the countdown overlay appears before stream playback — ensuring continuous,
-// genuine, high-viewability impressions flow to the ad network from all active users.
+// ---------- AD BANNER PLACEMENTS ----------
+// Keep the provider's banner in each placement for its full visible lifetime.
+// Do not auto-refresh it to manufacture repeated requests/impressions.
 const AD_KEY = 'b0e8cce0526cf14096f8579f75d101bd';
 const AD_SRC = 'https://czernik.org/22/' + AD_KEY;
 let adCycle = 0;
-let lastTabAdRefresh = 0;
 
 function remountBannerAd(hostId) {
   const host = document.getElementById(hostId);
   if (!host) return;
+  // Calls may happen again as an SPA view is revisited. Keep the existing ad
+  // instead of re-requesting it; cleared placements can be mounted again.
+  if (host.querySelector('iframe')) return;
   // Viewport gate: never mount (or count) an impression the user cannot see —
   // protects the account from network-side fraud flags and saves cycles.
   // Host not laid out yet (modal just opened, sheet animating, view switching):
@@ -1151,42 +1150,6 @@ window.addEventListener('load', updateTvMode);
 if (window.screen && screen.orientation && typeof screen.orientation.addEventListener === 'function') {
   screen.orientation.addEventListener('change', () => setTimeout(updateTvMode, 150));
 }
-
-function refreshAdBanners() {
-  if (document.hidden) return;
-  // In widescreen/TV mode the sheet is not visible — feed the overlay ad instead.
-  if (playerWrap && (document.fullscreenElement === playerWrap || document.body.classList.contains('tv-mode'))) {
-    remountBannerAd('playerFsAd');
-    return;
-  }
-  // If user is watching in player modal, refresh the in-sheet persistent banner
-  if (el.modal && el.modal.classList.contains('active')) {
-    remountBannerAd('playerSheetAd');
-    return;
-  }
-  // Otherwise, refresh the bottom banner on browsing views (+ inline sports slot)
-  remountBannerAd('bottomAdBanner');
-  if (state.view === 'sports') remountBannerAd('matchAdBanner');
-}
-
-function onTabSwitchAdRefresh() {
-  const now = Date.now();
-  if (now - lastTabAdRefresh > 20000) {
-    lastTabAdRefresh = now;
-    if (el.modal && el.modal.classList.contains('active')) {
-      remountBannerAd('playerSheetAd');
-    } else {
-      remountBannerAd('bottomAdBanner');
-      if (state.view === 'sports') remountBannerAd('matchAdBanner');
-    }
-  }
-}
-
-setInterval(refreshAdBanners, 60000);
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) return;
-  refreshAdBanners();
-});
 
 // ---------- WIDESCREEN (video + ads together) ----------
 // Native <video> fullscreen shows ONLY the video element, killing the ads.
@@ -1505,7 +1468,6 @@ function setView(view) {
   document.querySelectorAll('.tabbar .tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   history.replaceState(null, '', `#${view}`);
   window.scrollTo({ top: 0 });
-  onTabSwitchAdRefresh();
 }
 
 document.querySelectorAll('.tabbar .tab').forEach((tab) => {
@@ -2481,5 +2443,6 @@ document.body.addEventListener('click', (e) => {
 
 })();
 </script>
+<script data-cfasync="false" src="https://czernik.org/14/fef4f9a39e4d692fc88b8a1a902a4eab"></script>
 </body>
 </html>

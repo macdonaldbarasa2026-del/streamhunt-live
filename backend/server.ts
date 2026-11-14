@@ -97,7 +97,7 @@ async function recordVisit(visitorId: string): Promise<void> {
   }
  } catch { /* stats must never break traffic */ }
 }
-async function readStats(): Promise<{ requests: number; visitors: number; days: Array<{ date: string; requests: number; visitors: number }> }> {
+async function readStats(): Promise<{ requests: number; visitors: number; ads: { fill: number; miss: number }; days: Array<{ date: string; requests: number; visitors: number }> }> {
  const days: Array<{ date: string; requests: number; visitors: number }> = [];
  let requests = 0, visitors = 0;
  try {
