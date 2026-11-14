@@ -725,18 +725,7 @@ main.view.active { display: block; }
 <div id="toastContainer"></div>
 
 <!-- AD BANNER 320x50 -->
-<div class="ad-banner" id="bottomAdBanner">
-  <script>
-    atOptions = {
-      'key' : 'b0e8cce0526cf14096f8579f75d101bd',
-      'format' : 'iframe',
-      'height' : 50,
-      'width' : 320,
-      'params' : {}
-    };
-  </script>
-  <script src="https://czernik.org/22/b0e8cce0526cf14096f8579f75d101bd"></script>
-</div>
+<div class="ad-banner" id="bottomAdBanner"></div>
 
 <!-- TAB BAR -->
 <nav class="tabbar" aria-label="App navigation">
@@ -839,6 +828,9 @@ function remountBannerAd(hostId) {
   frame.width = 320;
   frame.height = 50;
   frame.title = 'Advertisement';
+  // Sandboxing with user-activation navigation strictly prevents rogue ad scripts from
+  // auto-redirecting or hijacking the start, while preserving valid clicks and impressions.
+  frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation');
   frame.style.cssText = 'border:0;width:320px;height:50px;overflow:hidden;background:transparent;display:block;margin:0 auto;';
   host.innerHTML = '';
   host.appendChild(frame);
@@ -1842,6 +1834,7 @@ document.body.addEventListener('click', (e) => {
 
   await Promise.all([loadCountries(), loadEmpire(), loadMatches()]);
   renderAll();
+  remountBannerAd('bottomAdBanner');
   watchNetworkChanges();
 
   setInterval(() => { loadMatches().then(renderAll); }, 90000);
