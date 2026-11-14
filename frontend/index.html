@@ -569,36 +569,45 @@ main.view.active { display: block; }
 }
 .ad-banner iframe, .ad-banner a, .ad-banner img { pointer-events: auto; }
 
-/* ---------- INSTALL PROMPT (above ad banner) ---------- */
+/* ---------- INSTALL PROMPT (big glowing card, pinned at the top) ---------- */
 .install-banner {
   position: fixed; left: 12px; right: 12px;
-  bottom: calc(var(--tabbar-h) + 72px + env(safe-area-inset-bottom));
+  top: calc(var(--appbar-h) + env(safe-area-inset-top) + 10px);
   z-index: 58;
-  display: flex; align-items: center; gap: 10px;
-  padding: 10px 12px;
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-  box-shadow: 0 8px 30px rgba(0,0,0,.45);
-  transform: translateY(140%); opacity: 0;
+  display: flex; align-items: center; gap: 12px;
+  padding: 14px;
+  background: linear-gradient(135deg, #141a33, var(--surface));
+  border: 1px solid rgba(109,92,255,.55); border-radius: var(--radius);
+  box-shadow: 0 10px 40px rgba(0,0,0,.55), 0 0 22px rgba(109,92,255,.35);
+  animation: installGlow 2.2s ease-in-out infinite;
+  transform: translateY(-160%); opacity: 0;
   transition: transform .35s ease, opacity .35s ease;
   pointer-events: none;
+}
+@keyframes installGlow {
+  0%, 100% { box-shadow: 0 10px 40px rgba(0,0,0,.55), 0 0 22px rgba(109,92,255,.35); }
+  50% { box-shadow: 0 10px 40px rgba(0,0,0,.55), 0 0 38px rgba(0,194,255,.6); }
 }
 .install-banner.show { transform: translateY(0); opacity: 1; pointer-events: auto; }
 .install-banner[hidden] { display: none; }
 .install-icon {
   flex: none; display: flex; align-items: center; justify-content: center;
-  width: 34px; height: 34px; border-radius: 10px; color: #fff;
+  width: 46px; height: 46px; border-radius: 14px; color: #fff;
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  box-shadow: 0 0 16px rgba(109,92,255,.5);
 }
-.install-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.install-copy b { font-size: 13px; font-weight: 800; }
-.install-copy small { font-size: 10.5px; color: var(--text-dim); line-height: 1.3; }
+.install-icon svg { width: 24px; height: 24px; }
+.install-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.install-copy b { font-size: 15.5px; font-weight: 900; letter-spacing: .2px; }
+.install-copy small { font-size: 11.5px; color: var(--text-dim); line-height: 1.35; }
 .install-btn {
-  flex: none; font-size: 12.5px; font-weight: 800; color: #fff;
-  padding: 8px 16px; border-radius: 20px;
+  flex: none; font-size: 14px; font-weight: 900; color: #fff;
+  padding: 11px 22px; border-radius: 24px;
   background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  box-shadow: 0 0 18px rgba(0,194,255,.45);
 }
 .install-btn:active { opacity: .85; }
-.install-close { flex: none; color: var(--text-dim); display: flex; padding: 6px; }
+.install-close { flex: none; color: var(--text-dim); display: flex; padding: 8px; }
 
 </style>
 </head>
