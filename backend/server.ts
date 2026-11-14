@@ -27,6 +27,11 @@ const AGGRESSIVE_MODE = process.env.AGGRESSIVE_MODE === 'true';
 // EpicSport/livetv match-discovery cap per scan cycle. Youcine-class coverage
 // needs every match page, not a 12-page slice (env-tunable for small instances).
 const EPIC_SCAN_MAX_MATCHES = Math.max(1, Math.min(60, Number(process.env.EPIC_SCAN_MAX_MATCHES || 40) || 40));
+// Load shedding: when this many proxy streams are in flight, the box is busy
+// SERVING video — background scrapers (Epic, LiveTV, catalog probes) skip their
+// cycle so viewers keep full CPU/RAM. Scraping resumes when traffic drops.
+const PROXY_LOAD_SHED = Math.max(1, Number(process.env.PROXY_LOAD_SHED || 10) || 10);
+let proxyInflight = 0;
 
 // --- DIRECTORIES ---
 const FRONTEND_DIR = path.join(__dirname, '..', 'frontend');
@@ -1754,7 +1759,9 @@ function drainStreamProbeQueue(): void {
 }
 
 async function scanCatalogInBackground(): Promise<void> {
- const catalog = await IptvCatalog.load();
+  // Under heavy viewer load the box serves video first — catalog probing waits.
+  if (proxyInflight >= PROXY_LOAD_SHED) return;
+  const catalog = await IptvCatalog.load();
  const candidates = [
   ...catalog.TV.slice(0, STREAMS_PER_CATEGORY),
   ...catalog.SPORTS.slice(0, STREAMS_PER_CATEGORY),
@@ -2073,14 +2080,20 @@ fastify.addHook('onSend', async (_request, reply) => {
 // proxy's own health checks stay untouched). Limits are generous — a viewer
 // browsing rails/browsing matches produces well under 120 req/min.
 fastify.addHook('onRequest', async (request, reply) => {
- const url = request.raw.url || '';
- if (!url.startsWith('/api/')) return;
- void recordVisit((request.headers['x-sh-visitor'] as string || '').slice(0, 64));
- const ip = (request.headers['x-forwarded-for'] as string || '').split(',')[0].trim() || request.ip || '';
- const limit = url.startsWith('/api/v1/proxy') ? 240 : 120;
- if (!(await rateLimit(ip, limit))) {
-  reply.code(429).header('retry-after', '60').send({ status: 'error', message: 'Too many requests — slow down' });
- }
+  const url = request.raw.url || '';
+  if (!url.startsWith('/api/')) return;
+  // Concurrency gauge for load shedding: how many proxy streams are live.
+  if (url.startsWith('/api/v1/proxy')) proxyInflight++;
+  void recordVisit((request.headers['x-sh-visitor'] as string || '').slice(0, 64));
+  const ip = (request.headers['x-forwarded-for'] as string || '').split(',')[0].trim() || request.ip || '';
+  const limit = url.startsWith('/api/v1/proxy') ? 240 : 120;
+  if (!(await rateLimit(ip, limit))) {
+   reply.code(429).header('retry-after', '60').send({ status: 'error', message: 'Too many requests — slow down' });
+  }
+});
+fastify.addHook('onResponse', async (request) => {
+  const url = request.raw.url || '';
+  if (url.startsWith('/api/v1/proxy') && proxyInflight > 0) proxyInflight--;
 });
 fastify.register(fastifyStatic, { root: FRONTEND_DIR, prefix: '/' });
 
@@ -2776,6 +2789,7 @@ const start = async () => {
  // the results into the rolling pool — links accumulate, stale ones get pruned.
  const epicCycle = async () => {
   try {
+   if (proxyInflight >= PROXY_LOAD_SHED) { console.log(`[EPIC] Shed: ${proxyInflight} stream(s) in flight — skipping scan cycle`); return; }
     const found = await EpicSportScraper.scrape(EPIC_SCAN_MAX_MATCHES);
    if (found.length) {
     const size = await EpicPool.merge(found);
@@ -2793,6 +2807,7 @@ const start = async () => {
  // EpicSport cycle so the two scans never overlap on the 512 MB instance.
  const livetvCycle = async () => {
   try {
+   if (proxyInflight >= PROXY_LOAD_SHED) { console.log(`[LIVETV] Shed: ${proxyInflight} stream(s) in flight — skipping scan cycle`); return; }
    const found = await LivetvScraper.scrape(Math.max(EPIC_SCAN_MAX_MATCHES, 60));
    if (found.length) {
     const size = await EpicPool.merge(found);
