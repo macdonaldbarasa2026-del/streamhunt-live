@@ -21,7 +21,7 @@ Read this file before every deployment session. These decisions are final unless
 
 ## Ads and monetization (top product priority)
 - Ads and monetization are the number-one product priority. Preserve working ad placements and investigate ad delivery/revenue regressions before lower-priority polish.
-- The site uses two ad formats from czernik.org: the 320×50 banner (`/22/` placement) and the provider script at `https://czernik.org/14/fef4f9a39e4d692fc88b8a1a902a4eab` (keep `data-cfasync="false"`).
+- The site uses two ad formats from czernik.org: the 320×50 banner (`/22/` placement) and a popunder script at `https://czernik.org/14/fef4f9a39e4d692fc88b8a1a902a4eab` (keep `data-cfasync="false"`). The popunder is click-triggered and does not render as a second inline banner.
 - The banner is mounted in several UI placements. The ad fill/miss metric sent to `/api/v1/ad-metric` is an internal diagnostic only; it does not confirm a billable impression or revenue. Revenue and paid impressions must be checked in the ad network's reporting dashboard.
 - Do not treat repeated banner remounts as monetization. Keep refresh behavior compliant with the ad provider's current rules, preserve real user visibility, and avoid artificial impression inflation.
 
