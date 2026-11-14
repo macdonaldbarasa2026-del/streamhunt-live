@@ -448,6 +448,13 @@ main.view.active { display: block; }
 .player-wrap:fullscreen .fs-ad { display: flex; justify-content: center; }
 .player-wrap:-webkit-full-screen { width: 100vw; height: 100vh; }
 .player-wrap:-webkit-full-screen .fs-ad { display: flex; justify-content: center; }
+/* TV MODE (landscape rotation while watching, no fullscreen): video fills the
+   screen like a television, overlay ad stays visible. Phones/tablets only —
+   desktop always has landscape-shaped windows and keeps the normal sheet. */
+body.tv-mode .sheet { max-height: 100vh; height: 100vh; border-radius: 0; }
+body.tv-mode .player-wrap { aspect-ratio: auto; max-height: none; height: 100vh; }
+body.tv-mode .player-wrap video { width: 100%; height: 100%; }
+body.tv-mode .fs-ad { display: flex; justify-content: center; }
 .spinner {
   position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
 }
@@ -1074,10 +1081,32 @@ function adWatchdog(hostId) {
 
 const playerWrap = document.getElementById('playerWrap');
 
+// ---------- TV MODE (rotate to landscape while watching) ----------
+// When a phone/tablet user rotates during playback, the video expands to fill
+// the screen like a TV — and the overlay ad keeps monetizing the session.
+// Desktop is excluded: its windows are always landscape-shaped.
+function updateTvMode() {
+  if (!el.modal || !playerWrap) return;
+  const watching = el.modal.classList.contains('active');
+  const landscape = window.innerWidth > window.innerHeight;
+  const touch = window.matchMedia('(pointer: coarse)').matches;
+  const on = watching && landscape && touch && document.fullscreenElement !== playerWrap;
+  const was = document.body.classList.contains('tv-mode');
+  if (on === was) return;
+  document.body.classList.toggle('tv-mode', on);
+  if (on) remountBannerAd('playerFsAd');
+  else {
+    const host = document.getElementById('playerFsAd');
+    if (host) host.innerHTML = '';
+  }
+}
+window.addEventListener('resize', updateTvMode);
+window.addEventListener('orientationchange', () => setTimeout(updateTvMode, 150));
+
 function refreshAdBanners() {
   if (document.hidden) return;
-  // In widescreen the sheet is not visible — feed the overlay ad instead.
-  if (playerWrap && document.fullscreenElement === playerWrap) {
+  // In widescreen/TV mode the sheet is not visible — feed the overlay ad instead.
+  if (playerWrap && (document.fullscreenElement === playerWrap || document.body.classList.contains('tv-mode'))) {
     remountBannerAd('playerFsAd');
     return;
   }
@@ -1138,8 +1167,13 @@ document.addEventListener('fullscreenchange', () => {
     remountBannerAd('playerFsAd');
   } else {
     if (wideBtn) wideBtn.classList.remove('active');
-    const fsHost = document.getElementById('playerFsAd');
-    if (fsHost) fsHost.innerHTML = '';
+    // TV mode still active after leaving fullscreen — keep feeding the overlay.
+    if (document.body.classList.contains('tv-mode')) {
+      remountBannerAd('playerFsAd');
+    } else {
+      const fsHost = document.getElementById('playerFsAd');
+      if (fsHost) fsHost.innerHTML = '';
+    }
     // User somehow reached native video fullscreen (rotation, keyboard, menu):
     // swap to wrapper fullscreen so ads stay visible.
     if (fsEl && fsEl.id === 'mainVideo') {
@@ -1911,6 +1945,7 @@ function openPlayer(item) {
   el.modal.setAttribute('aria-hidden', 'false');
   document.body.style.overflow = 'hidden';
   remountBannerAd('playerSheetAd');
+  updateTvMode();
   startCountdown(4);
 }
 
@@ -1975,6 +2010,7 @@ function openMatch(match) {
   el.modal.setAttribute('aria-hidden', 'false');
   document.body.style.overflow = 'hidden';
   remountBannerAd('playerSheetAd');
+  updateTvMode();
   startCountdown(4);
 }
 
@@ -1984,6 +2020,7 @@ function closeModal() {
   document.body.style.overflow = '';
   stopCountdown();
   resetVideo();
+  document.body.classList.remove('tv-mode');
   state.queue = [];
   state.queueIndex = 0;
   state.queueMeta = null;
@@ -1991,6 +2028,8 @@ function closeModal() {
   el.spinner.style.display = 'none';
   const playerAd = document.getElementById('playerSheetAd');
   if (playerAd) playerAd.innerHTML = '';
+  const fsAd = document.getElementById('playerFsAd');
+  if (fsAd) fsAd.innerHTML = '';
   remountBannerAd('bottomAdBanner');
 }
 
