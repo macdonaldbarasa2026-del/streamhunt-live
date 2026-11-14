@@ -1560,14 +1560,6 @@ async function loadMatches() {
 // ---------- ADAPTIVE QUALITY ----------
 // Tiers: auto (ABR decides + stall-driven downshift), high (HD, uncapped),
 // medium (<= 720p), low (lowest available). Choice persists per device.
-function networkDownlinkMbps() {
-  const conn = navigator.connection;
-  if (!conn) return 5;
-  if (conn.saveData) return 0.4;
-  const down = Number(conn.downlink);
-  return down > 0 ? down : 5;
-}
-
 function networkEffectiveType() {
   const conn = navigator.connection;
   return conn ? String(conn.effectiveType || '4g') : '4g';
@@ -1583,20 +1575,25 @@ function sortedLevels(hls) {
 function qualityCapIndex(mode) {
   const levels = sortedLevels(state.hls);
   if (!levels.length) return -1;
-  if (mode === 'high') return -1;
+  // auto: ABR decides with no ceiling — starts low (fast start) and climbs to
+  // whatever the network proves it can carry, HD included.
+  if (mode === 'high' || mode === 'auto') return -1;
   if (mode === 'low') return levels[levels.length - 1].index;
   const fit = levels.find((lvl) => lvl.height && lvl.height <= 720);
   return fit ? fit.index : levels[Math.floor((levels.length - 1) / 2)].index;
 }
 
 function hlsStartupQuality() {
-  const type = networkEffectiveType();
-  const down = networkDownlinkMbps();
-  const weak = type === 'slow-2g' || type === '2g' || down < 1;
-  const prior = Math.max(500000, Math.min(5000000, Math.round(down * 1000000)));
+  // Fast-start (YouTube-style): ALWAYS open at the lowest rendition so the
+  // video appears within ~1s on any connection, then ABR catches up to the
+  // best level the network sustains. This also slashes proxy bandwidth on
+  // our free tier — startup pulls ~300kbps instead of multi-Mbps HD, and
+  // users on weak links never pull HD bytes at all.
+  // upFactor slightly above default makes the catch-up to HD quicker.
   return {
-    startLevel: weak ? 0 : -1,
-    abrEwmaDefaultEstimate: prior
+    startLevel: 0,
+    abrEwmaDefaultEstimate: 500000,
+    abrBandWidthUpFactor: 1.15
   };
 }
 
@@ -1663,14 +1660,20 @@ function watchNetworkChanges() {
   if (!conn || typeof conn.addEventListener !== 'function') return;
   conn.addEventListener('change', () => {
     if (!state.hls || state.qualityMode !== 'auto') return;
-    const type = networkEffectiveType();
-    if (type === 'slow-2g' || type === '2g') {
-      const levels = sortedLevels(state.hls);
-      const low = levels.length ? levels[levels.length - 1].index : -1;
+    const levels = sortedLevels(state.hls);
+    if (!levels.length) return;
+    if (networkEffectiveType() === 'slow-2g' || networkEffectiveType() === '2g') {
+      const low = levels[levels.length - 1].index;
       state.hls.autoLevelCapping = low;
+      try { state.hls.currentLevel = low; } catch {}
       showToast('Weak connection — dropping quality to keep playback smooth');
       renderQualityRow();
+      return;
     }
+    // Connection improved (wifi / strong 4g): restore the auto ceiling so ABR
+    // can climb back up to the best level the network now sustains.
+    state.hls.autoLevelCapping = -1;
+    state.hls.nextLevel = -1;
   });
 }
 
@@ -1805,6 +1808,10 @@ function tryPlaybackSource(token) {
       lowLatencyMode: true,
       startLevel: startup.startLevel,
       abrEwmaDefaultEstimate: startup.abrEwmaDefaultEstimate,
+      abrBandWidthUpFactor: startup.abrBandWidthUpFactor,
+      // Keep only ~30s of already-played segments in memory — long watch
+      // sessions stay light on phones and on our free-tier host.
+      backBufferLength: 30,
       manifestLoadingTimeOut: 15000,
       levelLoadingTimeOut: 15000,
       fragLoadingTimeOut: 20000,
@@ -1845,6 +1852,11 @@ function tryPlaybackSource(token) {
       fail();
     });
   } else {
+    // DIRECT playback route (progressive/mp4, or browsers without MSE).
+    // These streams come straight from the source — zero bytes touch our
+    // server, so they're already the lightest route on the free tier and
+    // there is no quality ladder to cap. If the source blocks CORS or needs
+    // referer/UA tricks, the attempt chain below fails over to the proxy.
     el.video.src = attempt.src;
     el.video.addEventListener('loadedmetadata', () => {
       if (token !== state.streamToken) return;
