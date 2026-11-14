@@ -243,6 +243,7 @@ main.view.active { display: block; }
   display: grid; place-items: center; overflow: hidden;
 }
 .card-media img { width: 100%; height: 100%; object-fit: contain; padding: 10px; }
+.card-media img.fallback-logo { padding: 18px; }
 .card-media .fallback {
   font-size: 28px; font-weight: 900;
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
@@ -325,6 +326,11 @@ main.view.active { display: block; }
   font-size: 11px; font-weight: 800; color: var(--accent);
 }
 .team-logo img { width: 100%; height: 100%; object-fit: contain; }
+.team-logo .team-logo-fallback {
+  display: grid; width: 100%; height: 100%; place-items: center;
+  border-radius: inherit; background: linear-gradient(135deg, rgba(109,92,255,.24), rgba(0,194,255,.14));
+}
+.team-logo .team-logo-fallback[hidden] { display: none; }
 .match-team b { font-size: 12px; font-weight: 700; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .match-team.away b { text-align: right; }
 .match-team .score {
@@ -1542,9 +1548,10 @@ function emptyState(title, message) {
 // ---------- CARDS ----------
 function cardHtml(item, wide = false) {
   const decrypted = /decrypt|clearkey/i.test(item.description || '');
+  const fallbackLogo = '<img class="fallback-logo" src="/icons/icon-192.png" alt="" aria-hidden="true" loading="lazy">';
   const logo = item.thumbnailUrl
-    ? `<img src="${escapeHtml(item.thumbnailUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()"><span class="fallback" style="display:none">${escapeHtml((item.title || '?')[0] || '?')}</span>`
-    : `<span class="fallback">${escapeHtml((item.title || '?')[0] || '?')}</span>`;
+    ? `<img src="${escapeHtml(item.thumbnailUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><img class="fallback-logo" src="/icons/icon-192.png" alt="" aria-hidden="true" loading="lazy" hidden>`
+    : fallbackLogo;
   return `<button class="card${wide ? ' wide' : ''}" data-url="${escapeHtml(item.streamManifestUrl || '')}">
     <div class="card-media">
       ${logo}
@@ -1623,9 +1630,11 @@ function matchCard(match) {
 
 function teamBits(team, stateValue) {
   const name = team && team.name ? team.name : 'TBD';
+  const initial = escapeHtml(name.slice(0, 1).toUpperCase() || '?');
+  const fallback = `<span class="team-logo-fallback">${initial}</span>`;
   const logo = team && team.logo
-    ? `<img src="${escapeHtml(team.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">`
-    : `<span>${escapeHtml(name.slice(0, 1).toUpperCase())}</span>`;
+    ? `<img src="${escapeHtml(team.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="team-logo-fallback" hidden>${initial}</span>`
+    : fallback;
   const score = stateValue === 'pre' ? '' : `<span class="score">${escapeHtml((team && team.score) == null ? '' : team.score)}</span>`;
   return `<span class="team-logo">${logo}</span><b>${escapeHtml(name)}</b>${score}`;
 }
