@@ -1958,9 +1958,20 @@ function tryPlaybackSource(token) {
       // sessions stay light on phones and on our free-tier host.
       backBufferLength: 30,
       manifestLoadingTimeOut: 15000,
+      manifestLoadingMaxRetry: 4,
+      manifestLoadingRetryDelay: 750,
+      manifestLoadingMaxRetryTimeout: 10000,
       levelLoadingTimeOut: 15000,
+      levelLoadingMaxRetry: 6,
+      levelLoadingRetryDelay: 750,
+      levelLoadingMaxRetryTimeout: 10000,
       fragLoadingTimeOut: 20000,
-      fragLoadingMaxRetry: 3
+      // Flaky public CDNs blip constantly mid-session: 3 retries were not
+      // enough — one burst of weak mobile signal killed the whole stream.
+      // 6 retries with real backoff ride out the blips instead.
+      fragLoadingMaxRetry: 6,
+      fragLoadingRetryDelay: 750,
+      fragLoadingMaxRetryTimeout: 8000
     });
     state.hls = hls;
     hls.loadSource(attempt.src);
@@ -1981,14 +1992,18 @@ function tryPlaybackSource(token) {
       updateQualityLabel(hls, data && data.level);
     });
     // Self-heal transient errors in place instead of tearing the stream down:
-    // network errors get a short startLoad retry budget, media errors get a
+    // network errors get a short startLoad retry budget (with a beat between
+    // attempts so a recovering CDN has time to come back), media errors get a
     // recoverMediaError pass; only persistent fatal errors fail over.
     let netRetries = 0;
     hls.on(Hls.Events.ERROR, (_event, data) => {
       if (!data || !data.fatal || token !== state.streamToken) return;
-      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 2) {
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 4) {
         netRetries += 1;
-        try { hls.startLoad(); } catch { fail(); }
+        setTimeout(() => {
+          if (token !== state.streamToken || state.hls !== hls) return;
+          try { hls.startLoad(); } catch { fail(); }
+        }, netRetries * 500);
         return;
       }
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {

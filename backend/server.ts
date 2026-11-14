@@ -1648,7 +1648,11 @@ const PROXY_USER_AGENTS = [
 // Only permanent upstream failures (404/410/451) are cached, so UA-gated streams
 // that merely returned 403 are still retried normally on the next request.
 const DEAD_STREAM_TTL_MS = Number(process.env.DEAD_STREAM_TTL_MS || 5 * 60 * 1000);
-interface DeadStreamState { at: number; status: number; reason: string; }
+// A stream the user is actively watching (verified seconds ago) that suddenly
+// 404s is usually a token rotation or CDN blip — if it dies for the full TTL,
+// the session dies with it. Recently-verified streams get a short TTL instead.
+const DEAD_STREAM_SESSION_TTL_MS = Number(process.env.DEAD_STREAM_SESSION_TTL_MS || 30 * 1000);
+interface DeadStreamState { at: number; status: number; reason: string; ttl?: number; }
 const deadStreams = new Map<string, DeadStreamState>();
 const verifiedStreams = new Map<string, number>();
 const streamProbeQueue: string[] = [];
@@ -1665,7 +1669,9 @@ function markStreamDead(url: string, status: number, reason: string): void {
   for (const [key, value] of deadStreams) if (now - value.at > DEAD_STREAM_TTL_MS) deadStreams.delete(key);
   if (deadStreams.size > 4000) deadStreams.clear();
  }
- deadStreams.set(url, { at: Date.now(), status, reason });
+ const verifiedAt = verifiedStreams.get(url);
+ const activeSession = Boolean(verifiedAt && Date.now() - verifiedAt < 2 * 60 * 1000);
+ deadStreams.set(url, { at: Date.now(), status, reason, ttl: activeSession ? DEAD_STREAM_SESSION_TTL_MS : undefined });
 }
 function markStreamAlive(url: string): void { if (deadStreams.delete(url)) console.log(`[Health] Stream recovered: ${url}`); }
 function markStreamVerified(url: string): void {
@@ -1679,7 +1685,7 @@ function markStreamVerified(url: string): void {
 function deadStreamState(url: string): DeadStreamState | null {
  const state = deadStreams.get(url);
  if (!state) return null;
- if (Date.now() - state.at > DEAD_STREAM_TTL_MS) { deadStreams.delete(url); return null; }
+ if (Date.now() - state.at > (state.ttl || DEAD_STREAM_TTL_MS)) { deadStreams.delete(url); return null; }
  return state;
 }
 function isStreamDead(url: string): boolean { return Boolean(deadStreamState(url)); }
