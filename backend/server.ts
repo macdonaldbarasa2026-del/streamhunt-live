@@ -110,7 +110,13 @@ async function readStats(): Promise<{ requests: number; visitors: number; days: 
    days.push({ date: d, requests: dayRequests, visitors: dayVisitors });
   });
  } catch { /* degraded stats are fine */ }
- return { requests, visitors, days };
+ let adsFill = 0, adsMiss = 0;
+ try {
+  const day = statsDayKey();
+  adsFill = Number(await redis.get(`stats:ads_fill:${day}`)) || 0;
+  adsMiss = Number(await redis.get(`stats:ads_miss:${day}`)) || 0;
+ } catch { /* degraded stats are fine */ }
+ return { requests, visitors, ads: { fill: adsFill, miss: adsMiss }, days };
 }
 
 // 3. Warm lock — parallel warm pings (QStash + user traffic) must not stampede
@@ -1952,6 +1958,21 @@ fastify.get('/api/v1/stats', async (_request, reply) => {
   const stats = await readStats();
   return { status: 'success', timestamp: new Date().toISOString(), ...stats };
  } catch (error) { console.error(error); reply.code(500).send({ status: 'error', message: 'Unable to read stats' }); }
+});
+
+// 0c. Ad metrics — fill/miss counters so monetization is observable. The
+// frontend watchdog reports 4s after every mount; Redis keeps the tallies.
+fastify.post('/api/v1/ad-metric', async (request, reply) => {
+ const body = (request.body || {}) as { event?: string };
+ const event = body.event === 'miss' ? 'miss' : 'fill';
+ if (redisReady) {
+  try {
+   const key = `stats:ads_${event}:${statsDayKey()}`;
+   const hits = await redis.incr(key);
+   if (hits === 1) await redis.expire(key, 30 * 24 * 3600);
+  } catch {}
+ }
+ return { status: 'success' };
 });
 
 // 1. Countries

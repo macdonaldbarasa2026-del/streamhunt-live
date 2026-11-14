@@ -426,6 +426,28 @@ main.view.active { display: block; }
 @keyframes zoomIn { from { transform: scale(.94); opacity: 0; } }
 .player-wrap { position: relative; background: #000; aspect-ratio: 16/9; max-height: 52vh; }
 .player-wrap video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+/* Hide the native fullscreen button: our wide-screen button fullscreens the
+   whole player-wrap instead, so the overlay ad stays visible while watching. */
+#mainVideo::-webkit-media-controls-fullscreen-button { display: none !important; }
+.wide-btn {
+  position: absolute; top: 10px; right: 10px; z-index: 8;
+  width: 38px; height: 38px; border-radius: 11px;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; background: rgba(10,14,26,.55); backdrop-filter: blur(4px);
+}
+.wide-btn:active { background: rgba(109,92,255,.7); }
+.fs-ad {
+  display: none; position: absolute; left: 50%; transform: translateX(-50%);
+  bottom: 72px; z-index: 9; width: 320px; height: 50px; overflow: hidden;
+}
+.player-wrap:fullscreen {
+  aspect-ratio: auto; max-height: none;
+  width: 100vw; height: 100vh;
+}
+.player-wrap:fullscreen video { width: 100vw; height: 100vh; }
+.player-wrap:fullscreen .fs-ad { display: flex; justify-content: center; }
+.player-wrap:-webkit-full-screen { width: 100vw; height: 100vh; }
+.player-wrap:-webkit-full-screen .fs-ad { display: flex; justify-content: center; }
 .spinner {
   position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
 }
@@ -558,6 +580,8 @@ main.view.active { display: block; }
 .fab:active { transform: scale(.9); }
 .fab svg { width: 22px; height: 22px; }
 .fab.spin svg { animation: spin 1s linear infinite; }
+
+.ad-inline { grid-column: 1 / -1; display: flex; justify-content: center; padding: 6px 0 10px; }
 
 /* ---------- AD BANNER (320x50, above tab bar) ---------- */
 .ad-banner {
@@ -754,8 +778,11 @@ main.view.active { display: block; }
 <!-- PLAYER -->
 <div class="modal" id="playerModal" aria-hidden="true">
   <div class="sheet" role="dialog" aria-label="Player">
-    <div class="player-wrap">
+    <div class="player-wrap" id="playerWrap">
       <video id="mainVideo" controls playsinline></video>
+      <button class="wide-btn" id="wideBtn" aria-label="Widescreen (video + ads)">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+      </button>
       <div class="spinner" id="playerSpinner"></div>
       <div class="countdown" id="countdownOverlay" aria-hidden="true">
         <div class="c-title" id="countdownTitle">Loading…</div>
@@ -763,6 +790,8 @@ main.view.active { display: block; }
         <div class="c-num" id="countdownNum">4</div>
         <button class="c-skip" id="countdownSkip">▶ Watch now</button>
       </div>
+      <!-- Overlay ad: only rendered while widescreen/fullscreen is active -->
+      <div class="fs-ad" id="playerFsAd"></div>
     </div>
     <div class="sheet-info">
       <div class="meta">
@@ -989,6 +1018,10 @@ let lastTabAdRefresh = 0;
 function remountBannerAd(hostId) {
   const host = document.getElementById(hostId);
   if (!host) return;
+  // Viewport gate: never mount (or count) an impression the user cannot see —
+  // protects the account from network-side fraud flags and saves cycles.
+  const rect = host.getBoundingClientRect();
+  if (rect.width === 0 || rect.bottom < 0 || rect.top > window.innerHeight) return;
   const frame = document.createElement('iframe');
   frame.width = 320;
   frame.height = 50;
@@ -1012,17 +1045,50 @@ function remountBannerAd(hostId) {
     + '<scr' + 'ipt src="' + AD_SRC + '?cb=' + adCycle + '"></scr' + 'ipt>'
     + '</body></html>');
   doc.close();
+  adWatchdog(hostId);
 }
+
+// Ad-fill watchdog: 4s after mount, check whether the network actually filled
+// the slot (it document.writes its own child frame). Fill/miss flow to Redis
+// via /api/v1/ad-metric, visible in /api/v1/stats — no silent money loss.
+function adWatchdog(hostId) {
+  setTimeout(() => {
+    try {
+      const host = document.getElementById(hostId);
+      if (!host) return;
+      const frame = host.querySelector('iframe');
+      if (!frame) return;
+      let filled = false;
+      try {
+        const inner = frame.contentDocument;
+        filled = Boolean(inner && (inner.querySelector('iframe,embed,object,img,a') || (frame.contentWindow && frame.contentWindow.length > 0)));
+      } catch (e) { filled = true; }
+      fetch('/api/v1/ad-metric', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ event: filled ? 'fill' : 'miss' })
+      }).catch(() => {});
+    } catch (e) { /* never break playback over metrics */ }
+  }, 4000);
+}
+
+const playerWrap = document.getElementById('playerWrap');
 
 function refreshAdBanners() {
   if (document.hidden) return;
+  // In widescreen the sheet is not visible — feed the overlay ad instead.
+  if (playerWrap && document.fullscreenElement === playerWrap) {
+    remountBannerAd('playerFsAd');
+    return;
+  }
   // If user is watching in player modal, refresh the in-sheet persistent banner
   if (el.modal && el.modal.classList.contains('active')) {
     remountBannerAd('playerSheetAd');
     return;
   }
-  // Otherwise, refresh the bottom banner on browsing views
+  // Otherwise, refresh the bottom banner on browsing views (+ inline sports slot)
   remountBannerAd('bottomAdBanner');
+  if (state.view === 'sports') remountBannerAd('matchAdBanner');
 }
 
 function onTabSwitchAdRefresh() {
@@ -1033,6 +1099,7 @@ function onTabSwitchAdRefresh() {
       remountBannerAd('playerSheetAd');
     } else {
       remountBannerAd('bottomAdBanner');
+      if (state.view === 'sports') remountBannerAd('matchAdBanner');
     }
   }
 }
@@ -1041,6 +1108,46 @@ setInterval(refreshAdBanners, 60000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   refreshAdBanners();
+});
+
+// ---------- WIDESCREEN (video + ads together) ----------
+// Native <video> fullscreen shows ONLY the video element, killing the ads.
+// Our own button fullscreens the player-wrap container instead — the overlay
+// ad rides along, so widescreen watching stays monetized.
+const wideBtn = document.getElementById('wideBtn');
+if (wideBtn && playerWrap) {
+  wideBtn.addEventListener('click', () => {
+    if (document.fullscreenElement === playerWrap) {
+      document.exitFullscreen().catch(() => {});
+      return;
+    }
+    if (!playerWrap.requestFullscreen) {
+      showToast('Widescreen needs Chrome or a modern browser', 'error');
+      return;
+    }
+    const p = playerWrap.requestFullscreen();
+    if (p && p.catch) p.catch(() => showToast('Widescreen was blocked by the browser', 'error'));
+  });
+}
+
+document.addEventListener('fullscreenchange', () => {
+  const fsEl = document.fullscreenElement;
+  if (!playerWrap) return;
+  if (fsEl === playerWrap) {
+    if (wideBtn) wideBtn.classList.add('active');
+    remountBannerAd('playerFsAd');
+  } else {
+    if (wideBtn) wideBtn.classList.remove('active');
+    const fsHost = document.getElementById('playerFsAd');
+    if (fsHost) fsHost.innerHTML = '';
+    // User somehow reached native video fullscreen (rotation, keyboard, menu):
+    // swap to wrapper fullscreen so ads stay visible.
+    if (fsEl && fsEl.id === 'mainVideo') {
+      document.exitFullscreen().then(() => {
+        if (playerWrap.requestFullscreen) return playerWrap.requestFullscreen();
+      }).catch(() => {});
+    }
+  }
 });
 
 // ---------- HELPERS ----------
@@ -1302,6 +1409,18 @@ function renderSports() {
         </div>
         ${g.matches.map(matchCard).join('')}`).join('')
     : emptyState('No fixtures found', 'Try changing the filter or come back a bit later.');
+
+  // Inline ad slot: after the 4th fixture card, only when genuinely visible.
+  if (state.matches.length > 5) {
+    const adWrap = document.createElement('div');
+    adWrap.className = 'ad-inline';
+    adWrap.innerHTML = '<div id="matchAdBanner"></div>';
+    const cards = el.matchGrid.querySelectorAll('.match-card');
+    if (cards[4]) {
+      el.matchGrid.insertBefore(adWrap, cards[4]);
+      remountBannerAd('matchAdBanner');
+    }
+  }
 
   // One combined sports category: Epic decrypted links + official networks
   // (TNT Sports, Sky Sports, ESPN, beIN, DAZN, Fox, CBS, ...) — never rely on Epic alone.
