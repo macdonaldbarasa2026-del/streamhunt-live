@@ -564,11 +564,41 @@ main.view.active { display: block; }
   position: fixed; left: 0; right: 0;
   bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
   z-index: 55;
-  display: flex; justify-content: center;
-  margin: 16px 0;
+  display: flex; justify-content: center;  margin: 16px 0;
   pointer-events: none;
 }
 .ad-banner iframe, .ad-banner a, .ad-banner img { pointer-events: auto; }
+
+/* ---------- INSTALL PROMPT (above ad banner) ---------- */
+.install-banner {
+  position: fixed; left: 12px; right: 12px;
+  bottom: calc(var(--tabbar-h) + 72px + env(safe-area-inset-bottom));
+  z-index: 58;
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 8px 30px rgba(0,0,0,.45);
+  transform: translateY(140%); opacity: 0;
+  transition: transform .35s ease, opacity .35s ease;
+  pointer-events: none;
+}
+.install-banner.show { transform: translateY(0); opacity: 1; pointer-events: auto; }
+.install-banner[hidden] { display: none; }
+.install-icon {
+  flex: none; display: flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border-radius: 10px; color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+}
+.install-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.install-copy b { font-size: 13px; font-weight: 800; }
+.install-copy small { font-size: 10.5px; color: var(--text-dim); line-height: 1.3; }
+.install-btn {
+  flex: none; font-size: 12.5px; font-weight: 800; color: #fff;
+  padding: 8px 16px; border-radius: 20px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+}
+.install-btn:active { opacity: .85; }
+.install-close { flex: none; color: var(--text-dim); display: flex; padding: 6px; }
 
 </style>
 </head>
@@ -749,6 +779,19 @@ main.view.active { display: block; }
 
 <div id="toastContainer"></div>
 
+<!-- INSTALL PROMPT — appears when the app is not installed -->
+<div class="install-banner" id="installBanner" role="dialog" aria-label="Install StreamHunt" hidden>
+  <span class="install-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg></span>
+  <div class="install-copy">
+    <b>Install StreamHunt</b>
+    <small id="installHint">One tap — live sports on your home screen</small>
+  </div>
+  <button class="install-btn" id="installAccept">Install</button>
+  <button class="install-close" id="installDismiss" aria-label="Dismiss install prompt">
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+  </button>
+</div>
+
 <!-- AD BANNER 320x50 -->
 <div class="ad-banner" id="bottomAdBanner"></div>
 
@@ -802,6 +845,66 @@ try {
 // best-effort and must never break the app.
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
+}
+
+// ---------- INSTALL PROMPT ----------
+// Chrome/Android fire beforeinstallprompt when the app is NOT installed —
+// that is the moment the banner slides up with a one-tap Install button.
+// iOS Safari never fires it, so there we guide via the Share menu instead.
+let deferredInstall = null;
+const installBanner = document.getElementById('installBanner');
+const installHint = document.getElementById('installHint');
+const isStandalone = () => (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true);
+
+function showInstallBanner() {
+  if (!installBanner || isStandalone()) return;
+  let dismissed = false;
+  try { dismissed = sessionStorage.getItem('sh_install_dismissed') === '1'; } catch (e) {}
+  if (dismissed) return;
+  installBanner.hidden = false;
+  requestAnimationFrame(() => installBanner.classList.add('show'));
+}
+function hideInstallBanner() {
+  if (!installBanner) return;
+  installBanner.classList.remove('show');
+  setTimeout(() => { installBanner.hidden = true; }, 400);
+}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstall = e;
+  showInstallBanner();
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstall = null;
+  hideInstallBanner();
+  showToast('StreamHunt installed — find it on your home screen');
+});
+
+const installAccept = document.getElementById('installAccept');
+if (installAccept) {
+  installAccept.addEventListener('click', async () => {
+    if (deferredInstall) {
+      deferredInstall.prompt();
+      try { await deferredInstall.userChoice; } catch (e) { /* user dismissed */ }
+      deferredInstall = null;
+      hideInstallBanner();
+    } else {
+      showToast('Use your browser menu and choose "Install app" / "Add to Home screen"');
+    }
+  });
+}
+const installDismiss = document.getElementById('installDismiss');
+if (installDismiss) {
+  installDismiss.addEventListener('click', () => {
+    try { sessionStorage.setItem('sh_install_dismissed', '1'); } catch (e) {}
+    hideInstallBanner();
+  });
+}
+
+if (/iphone|ipad|ipod/i.test(navigator.userAgent) && !isStandalone()) {
+  if (installHint) installHint.textContent = 'Tap the Share icon, then "Add to Home Screen"';
+  setTimeout(showInstallBanner, 4000);
 }
 
 // ---------- STATE ----------
