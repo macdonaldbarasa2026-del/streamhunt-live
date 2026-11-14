@@ -466,6 +466,22 @@ main.view.active { display: block; }
 }
 .quality-label { flex: none; font-size: 11px; font-weight: 800; color: var(--text-dim); white-space: nowrap; }
 
+/* ---------- IN-SHEET AD BANNER (Persistent while viewing) ---------- */
+.sheet-ad-row {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 8px 16px 14px;
+  min-height: 56px;
+  background: transparent;
+  overflow: hidden;
+}
+.sheet-ad-row iframe {
+  display: block;
+  margin: 0 auto;
+  border: 0;
+}
+
 /* ---------- TAB BAR ---------- */
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
@@ -680,8 +696,8 @@ main.view.active { display: block; }
       <div class="countdown" id="countdownOverlay" aria-hidden="true">
         <div class="c-title" id="countdownTitle">Loading…</div>
         <div class="c-label">Preparing your stream — starts in</div>
-        <div class="c-num" id="countdownNum">5</div>
-        <div class="ad-slot" id="playerAdSlot"></div>
+        <div class="c-num" id="countdownNum">4</div>
+        <button class="c-skip" id="countdownSkip">▶ Watch now</button>
       </div>
     </div>
     <div class="sheet-info">
@@ -701,6 +717,8 @@ main.view.active { display: block; }
       <div class="quality-pills" id="qualityPills"></div>
       <span class="quality-label" id="qualityLabel"></span>
     </div>
+    <!-- IN-PLAYER PERSISTENT AD BANNER -->
+    <div class="sheet-ad-row" id="playerSheetAd"></div>
   </div>
 </div>
 
@@ -821,10 +839,10 @@ function remountBannerAd(hostId) {
   frame.width = 320;
   frame.height = 50;
   frame.title = 'Advertisement';
-  frame.style.cssText = 'border:0;width:320px;height:50px;overflow:hidden;background:transparent;display:block;';
+  frame.style.cssText = 'border:0;width:320px;height:50px;overflow:hidden;background:transparent;display:block;margin:0 auto;';
   host.innerHTML = '';
   host.appendChild(frame);
-  const doc = frame.contentDocument;
+  const doc = frame.contentDocument || (frame.contentWindow && frame.contentWindow.document);
   if (!doc) return;
   adCycle += 1;
   // Same-origin iframe written synchronously: the ad network's document.write
@@ -832,7 +850,7 @@ function remountBannerAd(hostId) {
   // a distinct impression request.
   doc.open();
   doc.write('<!DOCTYPE html><html><head><meta name="referrer" content="origin"></head>'
-    + '<body style="margin:0;padding:0;background:transparent;overflow:hidden;">'
+    + '<body style="margin:0;padding:0;background:transparent;overflow:hidden;display:flex;justify-content:center;align-items:center;">'
     + '<scr' + 'ipt>atOptions={\'key\':\'' + AD_KEY + '\',\'format\':\'iframe\',\'height\':50,\'width\':320,\'params\':{}};</scr' + 'ipt>'
     + '<scr' + 'ipt src="' + AD_SRC + '?cb=' + adCycle + '"></scr' + 'ipt>'
     + '</body></html>');
@@ -841,20 +859,28 @@ function remountBannerAd(hostId) {
 
 function refreshAdBanners() {
   if (document.hidden) return;
-  // Do not refresh bottom banner while modal player is active
-  if (el.modal && el.modal.classList.contains('active')) return;
+  // If user is watching in player modal, refresh the in-sheet persistent banner
+  if (el.modal && el.modal.classList.contains('active')) {
+    remountBannerAd('playerSheetAd');
+    return;
+  }
+  // Otherwise, refresh the bottom banner on browsing views
   remountBannerAd('bottomAdBanner');
 }
 
 function onTabSwitchAdRefresh() {
   const now = Date.now();
-  if (now - lastTabAdRefresh > 25000) {
+  if (now - lastTabAdRefresh > 20000) {
     lastTabAdRefresh = now;
-    remountBannerAd('bottomAdBanner');
+    if (el.modal && el.modal.classList.contains('active')) {
+      remountBannerAd('playerSheetAd');
+    } else {
+      remountBannerAd('bottomAdBanner');
+    }
   }
 }
 
-setInterval(refreshAdBanners, 90000);
+setInterval(refreshAdBanners, 60000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   refreshAdBanners();
@@ -1556,7 +1582,7 @@ async function handleStreamFailure() {
   showToast('All sources failed. Tap ⟳ to force a fresh scan.', 'error');
 }
 
-// ---------- COUNTDOWN (5s pre-play display) ----------
+// ---------- COUNTDOWN & AD MONETIZATION ----------
 function stopCountdown() {
   if (state.countdownTimer) { clearInterval(state.countdownTimer); state.countdownTimer = null; }
   const overlay = document.getElementById('countdownOverlay');
@@ -1567,7 +1593,7 @@ function beginPlayback() {
   playQueueItem();
 }
 
-function startCountdown(seconds = 5) {
+function startCountdown(seconds = 4) {
   stopCountdown();
   const overlay = document.getElementById('countdownOverlay');
   const num = document.getElementById('countdownNum');
@@ -1578,7 +1604,6 @@ function startCountdown(seconds = 5) {
   overlay.classList.add('show');
   overlay.setAttribute('aria-hidden', 'false');
   el.spinner.style.display = 'none';
-  remountBannerAd('playerAdSlot');
   let remaining = seconds;
   state.countdownTimer = setInterval(() => {
     remaining -= 1;
@@ -1604,7 +1629,8 @@ function openPlayer(item) {
   el.modal.classList.add('active');
   el.modal.setAttribute('aria-hidden', 'false');
   document.body.style.overflow = 'hidden';
-  startCountdown(5);
+  remountBannerAd('playerSheetAd');
+  startCountdown(4);
 }
 
 function streamsFromMatch(match) {
@@ -1667,7 +1693,8 @@ function openMatch(match) {
   el.modal.classList.add('active');
   el.modal.setAttribute('aria-hidden', 'false');
   document.body.style.overflow = 'hidden';
-  startCountdown(5);
+  remountBannerAd('playerSheetAd');
+  startCountdown(4);
 }
 
 function closeModal() {
@@ -1681,8 +1708,9 @@ function closeModal() {
   state.queueMeta = null;
   el.modalStreams.innerHTML = '';
   el.spinner.style.display = 'none';
-  const playerAd = document.getElementById('playerAdSlot');
+  const playerAd = document.getElementById('playerSheetAd');
   if (playerAd) playerAd.innerHTML = '';
+  remountBannerAd('bottomAdBanner');
 }
 
 // ---------- EVENTS ----------
