@@ -50,6 +50,79 @@ async function cacheSet(key: string, value: string, ttlSeconds: number): Promise
  try { await redis.set(key, value, 'EX', ttlSeconds); } catch (e) { console.log(`[Redis] Set failed: ${e}`); }
 }
 
+// --- FREE-TIER SURVIVAL KIT (Upstash-powered) ---
+// Render free: 15-min idle spin-down + 512 MB RAM. Upstash Redis/QStash are
+// free and external, so they keep working even while the instance is asleep.
+
+// 1. Distributed fixed-window rate limiter — protects the small instance from
+// script abuse without any extra dependency. Generous by design: it must
+// never punish a real viewer, only obvious floods.
+const RATE_LIMIT_WINDOW_SEC = 60;
+async function rateLimit(ip: string, limit: number): Promise<boolean> {
+ if (!redisReady || !ip) return true;
+ try {
+  const bucket = Math.floor(Date.now() / (RATE_LIMIT_WINDOW_SEC * 1000));
+  const key = `ratelimit:${ip}:${bucket}`;
+  const hits = await redis.incr(key);
+  if (hits === 1) await redis.expire(key, RATE_LIMIT_WINDOW_SEC * 2);
+  return hits <= limit;
+ } catch { return true; }
+}
+
+// 2. Daily growth stats — the one-person investor dashboard. Cheap by design
+// (free tier = 10k Redis cmds/day): one INCR per request, one SADD per new
+// device (frontend sends a persistent x-sh-visitor id).
+const statsDayKey = (): string => new Date().toISOString().slice(0, 10).replace(/-/g, '');
+const SEEN_VISITORS = new Set<string>();
+async function recordVisit(visitorId: string): Promise<void> {
+ if (!redisReady) return;
+ const day = statsDayKey();
+ try {
+  const hits = await redis.incr(`stats:requests:${day}`);
+  if (hits === 1) await redis.expire(`stats:requests:${day}`, 30 * 24 * 3600);
+  if (visitorId && !SEEN_VISITORS.has(visitorId)) {
+   if (SEEN_VISITORS.size < 5000) {
+    SEEN_VISITORS.add(visitorId);
+    const added = await redis.sadd(`stats:visitors:${day}`, visitorId);
+    if (added === 1) await redis.expire(`stats:visitors:${day}`, 3 * 24 * 3600);
+   }
+  }
+ } catch { /* stats must never break traffic */ }
+}
+async function readStats(): Promise<{ requests: number; visitors: number; days: Array<{ date: string; requests: number; visitors: number }> }> {
+ const days: Array<{ date: string; requests: number; visitors: number }> = [];
+ let requests = 0, visitors = 0;
+ try {
+  const pipe = redis.multi();
+  const dates: string[] = [];
+  for (let i = 0; i < 14; i++) {
+   const d = new Date(Date.now() - i * 24 * 3600 * 1000).toISOString().slice(0, 10).replace(/-/g, '');
+   dates.push(d);
+   pipe.get(`stats:requests:${d}`);
+   pipe.scard(`stats:visitors:${d}`);
+  }
+  const rows = await pipe.exec() as Array<[Error | null, unknown]>;
+  dates.forEach((d, i) => {
+   const dayRequests = Number(rows[i * 2]?.[1]) || 0;
+   const dayVisitors = Number(rows[i * 2 + 1]?.[1]) || 0;
+   requests += dayRequests;
+   visitors += dayVisitors;
+   days.push({ date: d, requests: dayRequests, visitors: dayVisitors });
+  });
+ } catch { /* degraded stats are fine */ }
+ return { requests, visitors, days };
+}
+
+// 3. Warm lock — parallel warm pings (QStash + user traffic) must not stampede
+// the scrapers. SET NX lock in Redis; local processes simply skip when held.
+async function acquireWarmLock(task: string, ttlSeconds = 180): Promise<boolean> {
+ if (!redisReady) return true;
+ try {
+  const got = await redis.set(`warmlock:${task}`, '1', 'EX', ttlSeconds, 'NX');
+  return got === 'OK';
+ } catch { return true; }
+}
+
 // --- IN-MEMORY HOT CACHE (502 prevention) ---
 // Render free tier: 512 MB, 1 vCPU. When Redis misses, every API hit re-runs
 // heavy scrapes (catalog scans, attachStreams over 10k+ entries, epic decrypt)
@@ -1291,8 +1364,26 @@ class IptvCatalogProvider implements StreamProvider {
 
  async function getAllLiveSections(): Promise<LiveSection[]> {
   const cacheKey = `live_sections_v6_categories_${STREAMS_PER_CATEGORY}`;
+  const warmKey = `warm:live_sections_v6_${STREAMS_PER_CATEGORY}`;
   const cached = await cacheGet(cacheKey);
   if (cached) { try { return visibleLiveSections(JSON.parse(cached) as LiveSection[]); } catch (e) { console.warn(`Invalid cached payload, rebuilding: ${e}`); } }
+  // Durable warm copy (long TTL): after a restart/spin-down the fresh cache is
+  // gone — serve the last known-good payload instantly and refresh underneath.
+  const warm = await cacheGet(warmKey);
+  if (warm) {
+   try {
+    const sections = visibleLiveSections(JSON.parse(warm) as LiveSection[]);
+    if (await acquireWarmLock('live_sections', 300)) {
+     void getAllLiveSectionsFresh(warmKey).catch((e) => console.warn(`Background section rebuild failed: ${e}`));
+    }
+    return sections;
+   } catch (e) { console.warn(`Invalid warm payload, rebuilding: ${e}`); }
+  }
+  return getAllLiveSectionsFresh(warmKey);
+}
+
+ async function getAllLiveSectionsFresh(warmKey: string): Promise<LiveSection[]> {
+  const cacheKey = `live_sections_v6_categories_${STREAMS_PER_CATEGORY}`;
   const providers: StreamProvider[] = [
   new IptvCatalogProvider('tv', 'TV', STREAMS_PER_CATEGORY),
   new IptvCatalogProvider('sports', 'SPORTS', STREAMS_PER_CATEGORY),
@@ -1308,8 +1399,11 @@ class IptvCatalogProvider implements StreamProvider {
  results.forEach((result, index) => {
  if (result.status === 'fulfilled') { sections.push(...result.value); } else { console.error(`Provider ${providers[index].id} failed: ${result.reason}`); }
  });
- await cacheSet(cacheKey, JSON.stringify(sections), SECTION_CACHE_TTL);
- return visibleLiveSections(sections);
+  const sectionsJson = JSON.stringify(sections);
+  await cacheSet(cacheKey, sectionsJson, SECTION_CACHE_TTL);
+  // Persist a long-lived warm copy so restarts/spin-downs boot hot.
+  await cacheSet(warmKey, sectionsJson, 6 * 3600);
+  return visibleLiveSections(sections);
 }
 
 // --- TCP SOCKET ENGINE (NEW) ---
@@ -1807,7 +1901,58 @@ fastify.addHook('onSend', async (_request, reply) => {
  reply.header('referrer-policy', 'strict-origin-when-cross-origin');
  reply.header('x-content-type-options', 'nosniff');
 });
+// Rate limiting + growth stats: applied to /api/* only (static files and the
+// proxy's own health checks stay untouched). Limits are generous — a viewer
+// browsing rails/browsing matches produces well under 120 req/min.
+fastify.addHook('onRequest', async (request, reply) => {
+ const url = request.raw.url || '';
+ if (!url.startsWith('/api/')) return;
+ void recordVisit((request.headers['x-sh-visitor'] as string || '').slice(0, 64));
+ const ip = (request.headers['x-forwarded-for'] as string || '').split(',')[0].trim() || request.ip || '';
+ const limit = url.startsWith('/api/v1/proxy') ? 240 : 120;
+ if (!(await rateLimit(ip, limit))) {
+  reply.code(429).header('retry-after', '60').send({ status: 'error', message: 'Too many requests — slow down' });
+ }
+});
 fastify.register(fastifyStatic, { root: FRONTEND_DIR, prefix: '/' });
+
+// 0a. Warm (QStash/external keep-alive target) — answers fast, triggers cold
+// cache rebuilds in the background. Render free tier sleeps after 15 idle
+// minutes; this endpoint both counts as activity and re-warms data so the
+// first real visitor never waits for a scrape.
+fastify.get('/api/v1/warm', async (_request, reply) => {
+ const jobs: string[] = [];
+ void (async () => {
+  if (await acquireWarmLock('sports_events', 120)) {
+   jobs.push('sports');
+   void (async () => {
+    try {
+     const fresh = await SportsFinder.getEvents();
+     const enriched = await SportsFinder.attachStreams(fresh);
+     const json = JSON.stringify(enriched);
+     memorySet(`mem:sports_events:today`, json);
+     void cacheSet('warm:sports_events:today', json, 30 * 60);
+    } catch (e) { console.warn(`[Warm] sports failed: ${e}`); }
+   })();
+  }
+  const memSections = memoryGet(`mem:live_sections:${STREAMS_PER_CATEGORY}`);
+  const freshSections = await cacheGet(`live_sections_v6_categories_${STREAMS_PER_CATEGORY}`);
+  if (!memSections && !freshSections && await acquireWarmLock('live_sections', 300)) {
+   jobs.push('sections');
+   void getAllLiveSections().catch((e) => console.warn(`[Warm] sections failed: ${e}`));
+  }
+ })();
+ return { status: 'success', timestamp: new Date().toISOString(), warmed: jobs.length ? jobs : 'hot' };
+});
+
+// 0b. Growth stats — daily requests + unique visitors from Redis (the
+// one-person investor dashboard).
+fastify.get('/api/v1/stats', async (_request, reply) => {
+ try {
+  const stats = await readStats();
+  return { status: 'success', timestamp: new Date().toISOString(), ...stats };
+ } catch (error) { console.error(error); reply.code(500).send({ status: 'error', message: 'Unable to read stats' }); }
+});
 
 // 1. Countries
 fastify.get('/api/v1/countries', async (_request, reply) => {
@@ -1854,18 +1999,30 @@ fastify.get('/api/v1/sports/events', async (request, reply) => {
  try {
  const { q, sport, league, state, date, limit, network, broadcaster } = request.query as { q?: string; sport?: string; league?: string; state?: 'live' | 'upcoming' | 'finished' | 'all'; date?: string; limit?: string; network?: string; broadcaster?: string };
  const eventsMemKey = `mem:sports_events:${(date && /^\d{8}$/.test(date)) ? date : 'today'}`;
+ const warmEventsKey = `warm:sports_events:${(date && /^\d{8}$/.test(date)) ? date : 'today'}`;
  let events: Awaited<ReturnType<typeof SportsFinder.getEvents>>;
  try {
   const memHit = memoryGet(eventsMemKey);
   if (memHit) {
    events = JSON.parse(memHit) as typeof events;
   } else {
-   events = await SportsFinder.getEvents(date);
-   events = await SportsFinder.attachStreams(events);
-   memorySet(eventsMemKey, JSON.stringify(events));
+   // Durable warm layer: after a restart/spin-down, serve the last scraped
+   // events from Upstash Redis (30 min) instead of re-scraping ESPN + the
+   // 10k-channel catalog on the first visitor's request.
+   const redisHit = await cacheGet(warmEventsKey);
+   if (redisHit) {
+    events = JSON.parse(redisHit) as typeof events;
+    memorySet(eventsMemKey, redisHit);
+   } else {
+    events = await SportsFinder.getEvents(date);
+    events = await SportsFinder.attachStreams(events);
+    const fresh = JSON.stringify(events);
+    memorySet(eventsMemKey, fresh);
+    void cacheSet(warmEventsKey, fresh, 30 * 60);
+   }
   }
  } catch (error) {
-  const stale = memoryGet(eventsMemKey, true);
+  const stale = memoryGet(eventsMemKey, true) || await cacheGet(warmEventsKey);
   if (stale) {
    events = JSON.parse(stale) as typeof events;
    console.warn(`[MemoryCache] sports events scrape failed — serving stale: ${error}`);

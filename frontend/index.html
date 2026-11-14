@@ -751,6 +751,28 @@ main.view.active { display: block; }
 (() => {
 'use strict';
 
+// Device id for growth stats: sent as x-sh-visitor on every /api call.
+// Backend dedupes per day, so this is one SADD per device per day.
+let visitorId = '';
+try {
+  visitorId = localStorage.getItem('sh_vid') || '';
+  if (!visitorId) {
+    visitorId = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+    localStorage.setItem('sh_vid', visitorId);
+  }
+  const origFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    try {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (url.startsWith('/api/')) {
+        init = Object.assign({}, init);
+        init.headers = Object.assign({}, init.headers, { 'x-sh-visitor': visitorId });
+      }
+    } catch (e) { /* stats must never break the app */ }
+    return origFetch(input, init);
+  };
+} catch (e) { /* storage blocked */ }
+
 // ---------- STATE ----------
 const state = {
   view: 'home',
