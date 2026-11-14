@@ -1270,9 +1270,9 @@ function remountBannerAd(hostId) {
   adWatchdog(hostId);
 }
 
-// Ad-fill watchdog: 4s after mount, check whether the network actually filled
-// the slot (it document.writes its own child frame). Fill/miss flow to Redis
-// via /api/v1/ad-metric, visible in /api/v1/stats — no silent money loss.
+// After eight seconds, check whether the network filled the slot (it
+// document.writes its own child frame). Retry an empty visible slot once;
+// never auto-refresh a filled ad. Fill/miss flow to /api/v1/ad-metric.
 function adWatchdog(hostId) {
   setTimeout(() => {
     try {
@@ -1290,8 +1290,16 @@ function adWatchdog(hostId) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ event: filled ? 'fill' : 'miss' })
       }).catch(() => {});
+      if (!filled && document.visibilityState === 'visible' && !(Number(host.dataset.adAutoRetry) || 0)) {
+        const rect = host.getBoundingClientRect();
+        if (rect.width > 0 && rect.bottom > 0 && rect.top < window.innerHeight) {
+          host.dataset.adAutoRetry = '1';
+          frame.remove();
+          remountBannerAd(hostId);
+        }
+      }
     } catch (e) { /* never break playback over metrics */ }
-  }, 4000);
+  }, 8000);
 }
 
 const playerWrap = document.getElementById('playerWrap');
