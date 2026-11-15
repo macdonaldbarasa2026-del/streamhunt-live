@@ -665,6 +665,33 @@ body.tv-mode .fs-ad { display: flex; justify-content: center; }
 }
 .install-banner.show { transform: translateY(0); opacity: 1; pointer-events: auto; }
 .install-banner[hidden] { display: none; }
+
+/* APPS DOWNLOAD BANNER (home view bottom) */
+.dl-banner {
+  display: flex; align-items: center; gap: 12px;
+  margin: 0 16px 8px; padding: 14px;
+  text-decoration: none; color: inherit;
+  background: linear-gradient(135deg, #141a33, var(--surface));
+  border: 1px solid rgba(109,92,255,.55); border-radius: var(--radius);
+  box-shadow: 0 10px 40px rgba(0,0,0,.55);
+  transition: transform .15s ease, box-shadow .15s ease;
+}
+.dl-banner:active { transform: scale(.98); }
+.dl-icon {
+  flex: none; display: flex; align-items: center; justify-content: center;
+  width: 46px; height: 46px; border-radius: 14px; color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  box-shadow: 0 0 16px rgba(109,92,255,.5);
+}
+.dl-icon svg { width: 24px; height: 24px; }
+.dl-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.dl-text b { font-size: 15px; }
+.dl-text small { font-size: 12px; color: var(--text-dim, #8b93b8); }
+.dl-btn {
+  flex: none; padding: 9px 14px; border-radius: 12px;
+  font-size: 13px; font-weight: 700; color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+}
 .install-icon {
   flex: none; display: flex; align-items: center; justify-content: center;
   width: 46px; height: 46px; border-radius: 14px; color: #fff;
@@ -927,6 +954,17 @@ main.view {
     </div>
     <div class="rail-body" id="musicRail"></div>
   </section>
+
+  <a class="dl-banner" href="https://streamhunt-distribution.pages.dev/download" target="_blank" rel="noopener" aria-label="Download StreamHunt apps for Android, PC and TV">
+    <span class="dl-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 19h16"/></svg>
+    </span>
+    <span class="dl-text">
+      <b>Get StreamHunt apps</b>
+      <small>Android APK · PC · Smart TV — faster &amp; lighter</small>
+    </span>
+    <span class="dl-btn" aria-hidden="true">Download</span>
+  </a>
 </main>
 
 <!-- SPORTS -->
