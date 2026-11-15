@@ -91,6 +91,15 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 }
 .icon-btn:active { transform: scale(.92); }
 .icon-btn svg { width: 19px; height: 19px; }
+/* AUTO-RETRY GLOW — the force-retry button lights up blue while a stream is
+   struggling (slow load, server switching) and auto-taps itself so playback
+   self-heals without the user having to act. */
+@keyframes retryGlow {
+  0%, 100% { box-shadow: 0 0 4px 1px rgba(56,132,255,.5); border-color: rgba(86,150,255,.7); color: #7ab5ff; }
+  50% { box-shadow: 0 0 16px 4px rgba(56,132,255,.95); border-color: #4d9aff; color: #9ccaff; }
+}
+#forceRetry.glow { animation: retryGlow 1.1s ease-in-out infinite; color: #7ab5ff; border-color: rgba(86,150,255,.7); }
+#forceRetry.spinning svg { animation: spin 1s linear infinite; }
 /* search button special style */
 #searchToggle {
   width: auto; padding: 0 12px; gap: 6px; display: flex; align-items: center;
@@ -2133,6 +2142,7 @@ function resetVideo() {
   clearStreamTimer();
   stopStallWatchdog();
   stopStandbyWatch();
+  clearRetryGlow();
   state.streamToken += 1;
   if (state.hls) { state.hls.destroy(); state.hls = null; }
   el.qualityPills.innerHTML = '';
@@ -2146,6 +2156,7 @@ function resetVideo() {
 // next queue source, or (ultimately) the power-cycle in handleStreamFailure.
 function advanceSource(token) {
   if (token !== state.streamToken) return;
+  noteSourceSwitch();
   clearStreamTimer();
   stopStallWatchdog();
   if (state.hls) { state.hls.destroy(); state.hls = null; }
@@ -2174,6 +2185,7 @@ function tryPlaybackSource(token) {
   clearStreamTimer();
   state.streamTimer = setTimeout(fail, 18000);
   el.spinner.style.display = 'grid';
+  armRetrySlowTimer(token);
 
   if (attempt.hls && window.Hls && Hls.isSupported()) {
     const startup = hlsStartupQuality();
@@ -2211,6 +2223,7 @@ function tryPlaybackSource(token) {
       if (cap !== -1) hls.autoLevelCapping = cap;
       renderQualityRow();
       clearStreamTimer();
+      clearRetryGlow();
       el.spinner.style.display = 'none';
       el.video.play().catch(() => {});
       state.cycleCount = 0;
@@ -2251,6 +2264,7 @@ function tryPlaybackSource(token) {
     el.video.addEventListener('loadedmetadata', () => {
       if (token !== state.streamToken) return;
       clearStreamTimer();
+      clearRetryGlow();
       el.spinner.style.display = 'none';
       el.video.play().catch(() => {});
       state.cycleCount = 0;
@@ -2463,6 +2477,7 @@ function openMatch(match) {
   state.queue = streams;
   state.queueIndex = 0;
   state.cycleCount = 0;
+  RETRY.autoCount = 0;
   if (streams.some((s) => /may show another match/i.test(s.description || ''))) {
     showToast('Network feeds can air a different match — check the stream, then switch servers below.', 'info');
   }
@@ -2502,10 +2517,71 @@ function closeModal() {
   remountBannerAd('bottomAdBanner');
 }
 
+// ---------- AUTO-RETRY WATCHDOG (force-retry button) ----------
+// The force-retry button doubles as the stream's self-heal trigger:
+//   • glows blue while the stream struggles (slow load / servers switching)
+//   • auto-taps itself so playback gets the same manual refresh for free
+// Auto-presses are bounded (20s cooldown + 4 per watch) so a truly dead feed
+// degrades to glow-only while the normal queue failover keeps running.
+const RETRY = { slowTimer: null, lastAuto: 0, autoCount: 0, switches: [] };
+
+function glowRetry(on, spinning = false) {
+  const btn = document.getElementById('forceRetry');
+  if (!btn) return;
+  btn.classList.toggle('glow', Boolean(on));
+  btn.classList.toggle('spinning', Boolean(spinning));
+}
+
+function stopRetrySlowTimer() {
+  if (RETRY.slowTimer) { clearTimeout(RETRY.slowTimer); RETRY.slowTimer = null; }
+}
+
+// 8s into a load with no video metadata yet = struggling: glow + auto press.
+function armRetrySlowTimer(token) {
+  stopRetrySlowTimer();
+  RETRY.slowTimer = setTimeout(() => {
+    if (token !== state.streamToken) return;
+    glowRetry(true, true);
+    autoPressRetry('slow load');
+  }, 8000);
+}
+
+// Two source advances within 45s = servers keep dying: glow + auto press once.
+function noteSourceSwitch() {
+  const now = Date.now();
+  RETRY.switches = RETRY.switches.filter((t) => now - t < 45000);
+  RETRY.switches.push(now);
+  if (RETRY.switches.length >= 2) {
+    RETRY.switches = [];
+    glowRetry(true, true);
+    autoPressRetry('servers switching');
+  } else {
+    glowRetry(true);
+  }
+}
+
+function autoPressRetry(reason) {
+  const now = Date.now();
+  if (now - RETRY.lastAuto < 20000 || RETRY.autoCount >= 4) return;
+  RETRY.lastAuto = now;
+  RETRY.autoCount += 1;
+  showToast(`Auto-refreshing your stream (${reason})…`);
+  state.cycleCount = 0;
+  playQueueItem();
+}
+
+function clearRetryGlow() {
+  stopRetrySlowTimer();
+  RETRY.switches = [];
+  glowRetry(false);
+}
+
 // ---------- EVENTS ----------
 document.getElementById('closeModal').addEventListener('click', closeModal);
 document.getElementById('forceRetry').addEventListener('click', () => {
   showToast('Forcing a fresh retry…');
+  clearRetryGlow();
+  RETRY.autoCount = 0;
   state.cycleCount = 0;
   playQueueItem();
 });
