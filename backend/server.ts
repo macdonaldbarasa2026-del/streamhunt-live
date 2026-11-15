@@ -746,18 +746,19 @@ class EpicPool {
    list = list.filter((e) => (e.seen && now - (e.seen || 0) <= EPIC_STALE_MS) || alive.has(e.url));
    for (const e of list) if (!e.seen || now - (e.seen || 0) > EPIC_STALE_MS) e.seen = now;
   }
- list = list.slice(-EPIC_POOL_MAX);
+ list = trimEpicPool(list, now);
  await cacheSet(EPIC_POOL_KEY, JSON.stringify(list), 7 * 24 * 3600);
  return list.length;
  }
 
- // Append validated links without re-scanning the whole pool (used by the Link Doctor).
+ // Append validated links without re-scanning the whole pool (used by the Link Doctor
+ // and the Cloudflare scout ingest).
  static async append(entries: PlaylistEntry[]): Promise<number> {
   const now = Date.now();
   const map = new Map<string, EpicPoolEntry>();
   for (const entry of await this.load()) if (entry.url) map.set(entry.url, entry);
   for (const entry of entries) if (entry.url) map.set(entry.url, { ...entry, seen: now });
-  const list = [...map.values()].slice(-EPIC_POOL_MAX);
+  const list = trimEpicPool([...map.values()], now);
   await cacheSet(EPIC_POOL_KEY, JSON.stringify(list), 7 * 24 * 3600);
   return list.length;
  }
@@ -767,6 +768,25 @@ class EpicPool {
   const list = (await this.load()).filter((entry) => entry.url !== url);
   await cacheSet(EPIC_POOL_KEY, JSON.stringify(list), 7 * 24 * 3600);
  }
+}
+
+// Trim the pool to EPIC_POOL_MAX without ever dropping a link someone is
+// actively watching (recently seen + verified = playing through the proxy
+// right now). Watched entries are pinned regardless of age; the newest
+// non-watched entries fill the remaining space. Prevents mid-session
+// failover loss while the scout churns fresh links in every 5 minutes.
+function trimEpicPool(list: EpicPoolEntry[], now: number): EpicPoolEntry[] {
+ const out: EpicPoolEntry[] = [];
+ let kept = 0;
+ for (let i = list.length - 1; i >= 0; i--) {
+  const entry = list[i];
+  const watched = Boolean(entry.seen && now - entry.seen <= EPIC_STALE_MS && isStreamVerified(entry.url));
+  if (watched || kept < EPIC_POOL_MAX) {
+   out.unshift(entry);
+   if (!watched) kept++;
+  }
+ }
+ return out;
 }
 
 async function loadEpicEntries(limit = 60): Promise<PlaylistEntry[]> {
