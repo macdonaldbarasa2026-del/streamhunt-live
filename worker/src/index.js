@@ -197,6 +197,43 @@ function makeBudget(limit) {
   };
 }
 
+// --- SCRAPE MEMORY (per-isolate, stays warm across 5-min crons) ---
+// The ingest response from Render carries the pool's play-page map
+// (referer -> { s: lastSeen, d: dead }). Pages whose links are still fresh
+// are SKIPPED entirely — the scout only fetches pages that are new, stale
+// (links older than FRESH_MS) or dead. That means: no re-scraping finished
+// matches while they're still cached, and instant users are served from the
+// pool while the scout hunts only what it doesn't know.
+const MEMORY = { known: new Map(), pageYield: new Map(), lastIngest: 0, lastAdded: 0 };
+const FRESH_MS = 12 * 60 * 1000; // re-check pages just before their pool links go stale
+
+function isKnownFresh(referer) {
+  if (!referer) return false;
+  // Same page can load NEW links later — only skip pages that both (a) hold
+  // fresh pool links and (b) actually yielded links last time. Pages that
+  // produced nothing are re-fetched every cycle in case servers appeared.
+  if ((MEMORY.pageYield.get(referer) || 0) <= 0) return false;
+  const k = MEMORY.known.get(referer);
+  if (!k) return false;
+  if (k.d) return false; // dead — needs re-scrape
+  return k.s && Date.now() - k.s < FRESH_MS;
+}
+
+function rememberPool(known) {
+  if (!Array.isArray(known)) return;
+  const next = new Map();
+  for (const k of known) {
+    if (k && k.r) next.set(k.r, { s: Number(k.s) || 0, d: Boolean(k.d) });
+  }
+  MEMORY.known = next;
+}
+
+function updateMemoryFromResponse(res) {
+  MEMORY.lastIngest = Date.now();
+  try { MEMORY.lastAdded = Number(res.added) || 0; } catch { MEMORY.lastAdded = 0; }
+  rememberPool(res.known);
+}
+
 async function fetchDocument(url, referer, budget, cookieHeader = '') {
   if (!budget.trySpend()) return null;
   const headers = {
@@ -307,15 +344,26 @@ async function scrape(env, budget) {
       } catch { continue; }
     }
     if (targets.size === 0) continue;
-    const pageList = [...targets].slice(0, Number(env.MAX_MATCHES) || 12);
+    // Skip pages whose links the pool already holds fresh — no wasted fetches
+    // on matches that are still cached (or already finished and pending prune).
+    const todo = [...targets].filter((playUrl) => !isKnownFresh(playUrl));
+    const pageList = todo.slice(0, Number(env.MAX_MATCHES) || 12);
+    if (pageList.length === 0) {
+      console.log('[SCOUT] all match pages already fresh in pool — skipping deep harvest');
+      break;
+    }
     const visited = new Set();
     for (const playUrl of pageList) {
+      const size0 = results.size;
       try {
         const res = await fetchDocument(playUrl, base, budget, cookie);
         if (!res) break outer;
         if (res.status >= 300) continue;
         const html = await res.text();
         extractFromPage(html, playUrl, 0, results, budget, visited, pending);
+        // Remember whether this page produced anything — zero-yield pages
+        // are always re-checked next cycle (they may load new links later).
+        MEMORY.pageYield.set(playUrl, results.size - size0);
       } catch { continue; }
     }
     // Let embed recursion settle (bounded) so its fetches don't leak into probes.
@@ -329,7 +377,15 @@ async function scrape(env, budget) {
 // One full scout cycle: scrape -> settle -> probe (clearkey-priority) -> ingest.
 // One shared subrequest budget across ALL phases (50/invocation on the free
 // plan), with 1 always reserved for the ingest POST.
+//
+// SCRAPE-LESS cadence: when the last ingest added links and they're still
+// fresh (<10 min ago), the whole cycle stands down — the pool serves users
+// instantly and upstream sites get a breather.
 async function runCycle(env) {
+  if (MEMORY.lastIngest && MEMORY.lastAdded > 0 && Date.now() - MEMORY.lastIngest < 10 * 60 * 1000) {
+    console.log('[SCOUT] pool refreshed recently — standing down this cycle');
+    return { scraped: 0, alive: 0, ingest: 0, body: 'stand-down (pool fresh)' };
+  }
   const budget = makeBudget(SUBREQUEST_BUDGET);
   const found = await scrape(env, budget);
   const entries = found.slice(0, Number(env.MAX_ENTRIES) || 25);
@@ -343,14 +399,22 @@ async function runCycle(env) {
   }
   if (alive.length === 0 && entries.length > 0) alive.push(...entries.slice(0, 5));
   if (alive.length === 0) return { scraped: found.length, alive: 0, ingest: 0, body: 'nothing to ingest' };
-  const res = await fetch(env.RENDER_INGEST_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-worker-secret': env.WORKER_SECRET || '' },
-    body: JSON.stringify({ entries: alive }),
-    signal: AbortSignal.timeout(15000)
-  });
-  const body = await res.text();
-  return { scraped: found.length, alive: alive.length, ingest: res.status, body };
+  try {
+    const res = await fetch(env.RENDER_INGEST_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-worker-secret': env.WORKER_SECRET || '' },
+      body: JSON.stringify({ entries: alive }),
+      signal: AbortSignal.timeout(15000)
+    });
+    const body = await res.text();
+    let parsed = null;
+    try { parsed = JSON.parse(body); } catch { /* plain error body */ }
+    if (res.ok && parsed) updateMemoryFromResponse(parsed);
+    return { scraped: found.length, alive: alive.length, ingest: res.status, body };
+  } catch (e) {
+    // Ingest timeout/network failure: memory untouched, next cycle re-scrapes.
+    return { scraped: found.length, alive: alive.length, ingest: 0, body: `ingest failed: ${e && e.message}` };
+  }
 }
 
 export default {

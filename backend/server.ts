@@ -2704,7 +2704,11 @@ fastify.post('/api/v1/epic/ingest', async (request, reply) => {
   const size = await EpicPool.append(normalized);
   await cacheSet('epic:worker_ts', String(Date.now()), 30 * 60);
   console.log(`[SCOUT] Ingested ${normalized.length} link(s) -> pool ${size}`);
-  return { status: 'success', added: normalized.length, poolSize: size };
+  // Teach the scout what the pool already knows so it never re-scrapes a
+  // page whose links are still fresh — only expired/dead/new pages.
+  const pool = await EpicPool.load();
+  const known = pool.slice(-120).map((e) => ({ r: e.referer || '', s: e.seen || 0, d: isStreamDead(e.url) }));
+  return { status: 'success', added: normalized.length, poolSize: size, known };
 });
 
 // 7b. DEEP-SCAN ENDPOINT — multi-layer deobfuscation against any public page:
