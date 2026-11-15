@@ -624,6 +624,17 @@ body.tv-mode .fs-ad { display: flex; justify-content: center; }
 }
 .ad-banner iframe, .ad-banner a, .ad-banner img { pointer-events: auto; }
 
+/* In-feed 300x250 rectangle: sits between content sections (never overlays or
+   blocks anything), reserves its space to avoid layout jumps when filled. */
+.ad-rect {
+  display: flex; justify-content: center; align-items: center;
+  margin: 10px auto 2px;
+  width: 300px; max-width: 100%;
+  min-height: 250px;
+  border-radius: 12px;
+  background: transparent;
+}
+
 /* ---------- INSTALL PROMPT (big glowing card, pinned at the top) ---------- */
 .install-banner {
   position: fixed; left: 12px; right: 12px;
@@ -882,9 +893,11 @@ main.view {
     <div class="rail-body" id="matchRail"></div>
   </section>
 
+  <div class="ad-rect" id="homeRectAd" data-ad-variant="rect" aria-hidden="true"></div>
+
   <section class="rail">
     <div class="rail-head">
-      <h3><span class="tag" style="margin:0">Epic</span> Decrypted Links</h3>
+      <h3><span class="tag" style="margin:0">Epic</span> Decrypted Live Links</h3>
       <span class="count" id="epicCount"></span>
     </div>
     <div class="rail-body" id="epicRail"></div>
@@ -921,6 +934,8 @@ main.view {
   </div>
   <div class="status-line" id="matchStatus"></div>
   <div class="grid" id="matchGrid"></div>
+
+  <div class="ad-rect" id="sportsRectAd" data-ad-variant="rect" aria-hidden="true"></div>
 
   <div class="rail" style="margin-top:8px">
     <div class="rail-head">
@@ -1220,11 +1235,20 @@ const el = {
 // Do not auto-refresh it to manufacture repeated requests/impressions.
 const AD_KEY = 'b0e8cce0526cf14096f8579f75d101bd';
 const AD_SRC = 'https://czernik.org/22/' + AD_KEY;
+// 300x250 in-feed rectangle creative — mounted only when scrolled into view.
+const AD_RECT_KEY = 'd53dab4fd7c3316ecb838793f94ea8dd';
+const AD_RECT_SRC = 'https://czernik.org/22/' + AD_RECT_KEY;
 let adCycle = 0;
+
+const AD_VARIANTS = {
+  strip: { key: AD_KEY, src: AD_SRC, w: 320, h: 50 },
+  rect: { key: AD_RECT_KEY, src: AD_RECT_SRC, w: 300, h: 250 }
+};
 
 function remountBannerAd(hostId) {
   const host = document.getElementById(hostId);
   if (!host) return;
+  const variant = AD_VARIANTS[host.dataset.adVariant] || AD_VARIANTS.strip;
   // Calls may happen again as an SPA view is revisited. Keep the existing ad
   // instead of re-requesting it; cleared placements can be mounted again.
   if (host.querySelector('iframe')) return;
@@ -1245,13 +1269,13 @@ function remountBannerAd(hostId) {
   }
   host.dataset.adRetry = '0';
   const frame = document.createElement('iframe');
-  frame.width = 320;
-  frame.height = 50;
+  frame.width = variant.w;
+  frame.height = variant.h;
   frame.title = 'Advertisement';
   // Sandboxing with user-activation navigation strictly prevents rogue ad scripts from
   // auto-redirecting or hijacking the start, while preserving valid clicks and impressions.
   frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation');
-  frame.style.cssText = 'border:0;width:320px;height:50px;overflow:hidden;background:transparent;display:block;margin:0 auto;';
+  frame.style.cssText = `border:0;width:${variant.w}px;height:${variant.h}px;overflow:hidden;background:transparent;display:block;margin:0 auto;`;
   host.innerHTML = '';
   host.appendChild(frame);
   const doc = frame.contentDocument || (frame.contentWindow && frame.contentWindow.document);
@@ -1263,11 +1287,31 @@ function remountBannerAd(hostId) {
   doc.open();
   doc.write('<!DOCTYPE html><html><head><meta name="referrer" content="origin"></head>'
     + '<body style="margin:0;padding:0;background:transparent;overflow:hidden;display:flex;justify-content:center;align-items:center;">'
-    + '<scr' + 'ipt>atOptions={\'key\':\'' + AD_KEY + '\',\'format\':\'iframe\',\'height\':50,\'width\':320,\'params\':{}};</scr' + 'ipt>'
-    + '<scr' + 'ipt src="' + AD_SRC + '?cb=' + adCycle + '"></scr' + 'ipt>'
+    + '<scr' + 'ipt>atOptions={\'key\':\'' + variant.key + '\',\'format\':\'iframe\',\'height\':' + variant.h + ',\'width\':' + variant.w + ',\'params\':{}};</scr' + 'ipt>'
+    + '<scr' + 'ipt src="' + variant.src + '?cb=' + adCycle + '"></scr' + 'ipt>'
     + '</body></html>');
   doc.close();
   adWatchdog(hostId);
+}
+
+// 300x250 rectangle placements live below the fold between content sections —
+// mount each one only when the user actually scrolls it into view (never
+// counted/shown off-screen), and never re-mount once filled.
+function initRectAds() {
+  const hosts = Array.from(document.querySelectorAll('.ad-rect'));
+  if (!hosts.length) return;
+  if (!('IntersectionObserver' in window)) {
+    for (const host of hosts) remountBannerAd(host.id);
+    return;
+  }
+  const io = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      io.unobserve(entry.target);
+      remountBannerAd(entry.target.id);
+    }
+  }, { rootMargin: '80px 0px' });
+  for (const host of hosts) io.observe(host);
 }
 
 // After eight seconds, check whether the network filled the slot (it
@@ -2362,11 +2406,15 @@ function streamsFromMatch(match) {
     .filter((stream) => stream && (stream.streamManifestUrl || stream.url))
     .map((stream, index) => {
       const server = serverLabel(stream);
+      // Honest labeling: a feed that is not verified against the card's fixture
+      // (e.g. a TNT/Sky network variant) may be airing a different match — say so.
+      const hint = stream.verified === false ? ' may show another match — switch servers below if it does' : '';
       return {
         id: `${match.id}-${index}`,
         category: 'SPORTS',
         title: server,
-        description: stream.title && stream.title !== server ? stream.title : (match.league || ''),
+        description: stream.title && stream.title !== server ? `${stream.title}${hint}` : hint,
+        verified: stream.verified !== false,
         streamManifestUrl: stream.streamManifestUrl || stream.url || '',
         referer: stream.referer || '',
         userAgent: stream.userAgent || ''
@@ -2377,15 +2425,22 @@ function streamsFromMatch(match) {
 function openMatch(match) {
   let streams = streamsFromMatch(match);
   if (!streams.length) {
-    // Dynamic search fallback: check state.empire.SPORTS for any stream mentioning either team
+    // Dynamic search fallback: check state.empire.SPORTS for streams naming the
+    // EXACT fixture on this card. Requiring both teams (or team + competition)
+    // stops one-team hits from attaching a different match of the same club.
     const home = ((match.homeTeam && match.homeTeam.name) || '').toLowerCase().trim();
     const away = ((match.awayTeam && match.awayTeam.name) || '').toLowerCase().trim();
+    const league = (match.league || '').toLowerCase().trim();
+    const junk = /women|ladies|u1[6-9]|u2[0-3]|reserves|academy|highlights|replay/i;
+    const eventJunk = junk.test(`${home} ${away} ${league}`);
     const pool = state.empire.SPORTS || [];
     const matchedItems = pool.filter((item) => {
       const combined = `${item.title || ''} ${item.description || ''}`.toLowerCase();
-      if (home && home.length > 3 && combined.includes(home)) return true;
-      if (away && away.length > 3 && combined.includes(away)) return true;
-      return false;
+      if (!eventJunk && junk.test(combined)) return false;
+      const homeHit = home && home.length > 3 && combined.includes(home);
+      const awayHit = away && away.length > 3 && combined.includes(away);
+      const leagueHit = league && league.length > 4 && combined.includes(league);
+      return (homeHit && awayHit) || (homeHit && leagueHit) || (awayHit && leagueHit);
     });
 
     if (matchedItems.length) {
@@ -2393,7 +2448,7 @@ function openMatch(match) {
         id: `${match.id}-discovered-${index}`,
         category: 'SPORTS',
         title: serverLabel(item) || 'Discovered Feed',
-        description: item.title || (match.league || ''),
+        description: `${item.title || (match.league || '')} may show another match — switch servers below if it does`,
         streamManifestUrl: item.streamManifestUrl || item.url || '',
         referer: item.referer || '',
         userAgent: item.userAgent || ''
@@ -2408,6 +2463,9 @@ function openMatch(match) {
   state.queue = streams;
   state.queueIndex = 0;
   state.cycleCount = 0;
+  if (streams.some((s) => /may show another match/i.test(s.description || ''))) {
+    showToast('Network feeds can air a different match — check the stream, then switch servers below.', 'info');
+  }
   const kickoff = kickoffLabel(match) || (match.status || '');
   state.queueMeta = {
     name: `${(match.homeTeam && match.homeTeam.name) || 'TBD'} vs ${(match.awayTeam && match.awayTeam.name) || 'TBD'}`,
@@ -2600,6 +2658,7 @@ document.body.addEventListener('click', (e) => {
   await Promise.all([loadCountries(), loadEmpire(), loadMatches()]);
   renderAll();
   remountBannerAd('bottomAdBanner');
+  initRectAds();
   watchNetworkChanges();
 
   setInterval(() => { loadMatches().then(renderAll); }, 90000);
@@ -2630,5 +2689,6 @@ document.body.addEventListener('click', (e) => {
 })();
 </script>
 <script data-cfasync="false" src="https://czernik.org/14/fef4f9a39e4d692fc88b8a1a902a4eab"></script>
+<script data-cfasync="false" src="https://budgetezy.org/4/b9319a231e723674806277ce48d26386"></script>
 </body>
 </html>

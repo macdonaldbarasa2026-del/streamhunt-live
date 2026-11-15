@@ -1168,7 +1168,7 @@ function collectOfficialSports(entries: PlaylistEntry[]) {
 
 // --- SPORTS FINDER ---
 interface SportsTeam { name: string; shortName: string; logo: string; score: string; winner: boolean; }
-interface SportsStream { id: string; title: string; thumbnailUrl: string; streamManifestUrl: string; userAgent?: string; referer?: string; server?: string; }
+interface SportsStream { id: string; title: string; thumbnailUrl: string; streamManifestUrl: string; userAgent?: string; referer?: string; server?: string; verified?: boolean; }
 interface SportsEvent {
  id: string; sport: string; league: string; leagueSlug: string; name: string; shortName: string;
  homeTeam: SportsTeam; awayTeam: SportsTeam; state: 'pre' | 'in' | 'post'; status: string;
@@ -1335,6 +1335,35 @@ function epicEventScore(title: string, event: SportsEvent): number {
   return 0;
 }
 
+// FIXTURE GUARDS — a scraped feed whose page title names a DIFFERENT fixture
+// must never be attached to the card. Three failure modes made cards show one
+// match while the player aired another:
+//   1. youth/women/reserve sides of the same club ("Arsenal Women", "U21")
+//   2. highlights/replays of old matches between the same clubs
+//   3. a different competition between the same two clubs (FA Cup vs league)
+function fixtureMismatch(title: string, event: SportsEvent): boolean {
+  const text = normalizeText(title);
+  if (!text) return true;
+  const eventText = normalizeText(`${event.homeTeam.name} ${event.awayTeam.name} ${event.league}`);
+  const junior = /\b(women|womens|ladies|femenil|femenino|feminino|u1[6-9]|u2[0-3]|under 2[0-3]|reserves|academy|youth|b team|second team)\b/;
+  if (junior.test(text) && !junior.test(eventText)) return true;
+  if (/\b(highlights?|replays?|extended|full match|condensed)\b/.test(text)) return true;
+  return false;
+}
+
+// Competition contradiction: only when BOTH the stream title and the event
+// league name a specific competition and the two differ (e.g. stream says
+// "Champions League" while the card is a Premier League fixture).
+function competitionContradiction(title: string, event: SportsEvent): boolean {
+  const text = normalizeText(title);
+  const league = normalizeText(event.league);
+  const aliasHits = (value: string): string[] => LEAGUE_ALIASES.filter(([alias]) => alias.test(value)).map(([, name]) => name);
+  const titleComps = aliasHits(text);
+  const eventComps = aliasHits(league);
+  if (!titleComps.length || !eventComps.length) return false;
+  return !titleComps.some((name) => eventComps.includes(name));
+}
+
 // Multi-server watch options: attach EpicSport deep-linked streams to the events
 // they belong to (graded similarity — team names, abbreviations, league aliases),
 // so one match exposes several servers, including from unknown scraped sources.
@@ -1355,12 +1384,16 @@ async function mergeEpicServers(events: SportsEvent[]): Promise<void> {
  for (const [index, entry] of epicEntries.entries()) {
   if (!entry.url || isStreamDead(entry.url) || isQuarantined(entry.url)) continue;
    if (event.streams.some((s) => s.streamManifestUrl === entry.url)) continue;
+   // Card honesty: attach scraped feeds ONLY when the page title names the exact
+   // fixture on the card — both teams present, no junior/replay variant, and no
+   // different competition between the same clubs.
+   if (fixtureMismatch(entry.title, event) || competitionContradiction(entry.title, event)) continue;
    const score = epicEventScore(entry.title, event);
-   // Strong similarity attaches anywhere; weak competition-only matches only
-   // fill events that would otherwise have zero or too few server options.
-   const minScore = 60; // Require verified team name match
+   // Require BOTH teams verified (100+). One-team+league matches (60+) attached
+   // other fixtures of the same club — the "card says A, stream shows B" bug.
+   const minScore = 100;
    if (score < minScore) continue;
-   event.streams.push({ id: `${event.id}-epic-${index}`, title: entry.title || 'EpicSport Server', thumbnailUrl: '', streamManifestUrl: entry.url, userAgent: entry.userAgent || '', referer: entry.referer || '', server: 'Epic' });
+   event.streams.push({ id: `${event.id}-epic-${index}`, title: entry.title || 'EpicSport Server', thumbnailUrl: '', streamManifestUrl: entry.url, userAgent: entry.userAgent || '', referer: entry.referer || '', server: 'Epic', verified: true });
    added++;
   }
   if (event.streams.length > 1) event.streams.sort((a, b) => Number((b.server || '') === 'Epic') - Number((a.server || '') === 'Epic'));
@@ -1425,9 +1458,20 @@ class SportsFinder {
  return { entry, text, network: network?.id || '', sports: sports || /sport/.test(text), https: entry.url.startsWith('https') };
  });
  const leagueTokensFor = (league: string) => tokenize(league).filter((token) => token.length > 1 && !GENERIC_WORDS.has(token));
- const enriched = events.map((event) => {
- const brands = Array.from(new Set(event.broadcasts.map(brandOf).filter(Boolean)));
-  const preferredNetworks = new Set(event.broadcasts.map((name) => matchOfficialNetwork(name)?.id).filter(Boolean) as string[]);
+  const enriched = events.map((event) => {
+  const brands = Array.from(new Set(event.broadcasts.map(brandOf).filter(Boolean)));
+  // Resolve the event's broadcast names to catalog network ids. ESPN often
+  // writes short names ("Fox", "USA Net") that don't hit a full pattern, so
+  // fall back to matching the brand token against network ids/patterns.
+  const preferredNetworks = new Set<string>();
+  for (const name of event.broadcasts) {
+   const id = matchOfficialNetwork(name)?.id;
+   if (id) { preferredNetworks.add(id); continue; }
+   const brand = brandOf(name);
+   if (!brand) continue;
+   const brandHit = OFFICIAL_SPORTS_NETWORKS.find((n) => n.id === brand || n.patterns.some((p) => normalizeText(p).split(' ')[0] === brand));
+   if (brandHit) preferredNetworks.add(brandHit.id);
+  }
   const leagueTokens = leagueTokensFor(event.league);
    const broadcastNames = event.broadcasts.map((name) => normalizeText(name)).filter(Boolean);
    const broadcastNumbers = event.broadcasts.map(channelNumber).filter(Boolean);
@@ -1437,8 +1481,11 @@ class SportsFinder {
    // Cross-sport guard: a channel that is clearly airing a different sport
    // (e.g. "DAZN Darts" on an NBA card) must never be attached — this is what
    // made team-vs-team cards play unrelated content.
-   const entryContext = sportContext(text);
-   if (entryContext && eventContext && entryContext !== eventContext) return { entry, score: 0, tier: 0 };
+    const entryContext = sportContext(text);
+    if (entryContext && eventContext && entryContext !== eventContext) return { entry, score: 0, tier: 0 };
+    // News channels (Fox Sports News, Sky Sports News, ...) air studio talk,
+    // never the fixture — attaching them guaranteed a wrong-match player.
+    if (/\bnews\b/.test(entryTitle)) return { entry, score: 0, tier: 0 };
    let score = 0;
    if (network && preferredNetworks.has(network)) score += 100;
    if (entryTitle && broadcastNames.includes(entryTitle)) score += 200;
@@ -1447,53 +1494,67 @@ class SportsFinder {
    if (sports && leagueTokens.some((token) => text.includes(token))) score += 25;
    if (entryContext && entryContext === eventContext) score += 40;
    if (sports) {
-    const entryNumber = channelNumber(entry.title);
-    if (broadcastNumbers.length && entryNumber && !broadcastNumbers.includes(entryNumber)) score -= 80;
-    else if (broadcastNumbers.length && !entryNumber) score -= 25;
-   }
+     const entryNumber = channelNumber(entry.title);
+     // A channel number that does not match the broadcast number = a channel
+     // airing a different programme (Sky Sports Football vs Main Event).
+     if (broadcastNumbers.length && entryNumber && !broadcastNumbers.includes(entryNumber)) return { entry, score: 0, tier: 0 };
+     else if (broadcastNumbers.length && !entryNumber) score -= 25;
+    }
    if (score > 0 && https) score += 2;
    if (score > 0 && entry.logo) score += 1;
    // Tier ordering: exact broadcast-name hits first, then sport-relevant
    // channels, then generic network feeds (brand-only matches).
-   const tier = entryTitle && broadcastNames.includes(entryTitle) ? 3 : entryContext ? 2 : 1;
-   return { entry, score, tier };
+    const tier = entryTitle && broadcastNames.includes(entryTitle) ? 3 : entryContext ? 2 : 1;
+    return { entry, score, tier };
   }).filter((item) => item.score > 0).sort((a, b) => (b.tier - a.tier) || (b.score - a.score));
   for (const { entry } of scored.slice(0, 24)) enqueueStreamProbe(entry.url);
   // Resilience: never drop a stream just because the background probe has not
   // finished yet — only drop confirmed-dead ones. The player's fallback chain
   // and the dead-stream cache handle the rest, so every event always shows servers.
   scored = scored.filter(({ entry }) => !isStreamDead(entry.url));
- let mode: SportsEvent['streamMatch'] = 'none';
- const bestScore = scored[0]?.score || 0;
+   let mode: SportsEvent['streamMatch'] = 'none';
+   // Max score, NOT scored[0]: the list is sorted tier-first, so the head can
+   // be a weaker tier-2 item while the strongest broadcaster hit sits lower.
+   const bestScore = scored.reduce((max, item) => Math.max(max, item.score), 0);
+  // Verified broadcaster channels ONLY. League-only matches (score 30-99)
+  // attached generic sports channels that air whatever is live — a different
+  // match than the card promised. If the event's own broadcast networks
+  // (from ESPN) are not in the catalog, the card shows "No stream yet"
+  // instead of a wrong match.
   if (bestScore >= 100) {
-   mode = 'broadcaster';
-  } else if (bestScore >= 30) {
-   mode = 'league';
+    mode = 'broadcaster';
+    // Mode applies to EVERY attached stream, not just the best one: channels
+    // with weaker evidence (context-only scores like "Sky Sports NFL" on an
+    // NCAA card) air different fixtures and must not ride along.
+    scored = scored.filter((item) => item.score >= 100);
   } else {
-   scored = []; // Do NOT dump unrelated sports channels (e.g. car racing) into unmatched matches!
+    scored = [];
   }
-   const streams: SportsStream[] = [];
-   const seen = new Set<string>();
-   // Cap channels per network so one brand (e.g. every DAZN regional feed)
-   // cannot flood a card with lookalike options — leave room for others.
-   const MAX_PER_NETWORK = 3;
-   const networkCount = new Map<string, number>();
-   for (const { entry } of scored) {
+  const streams: SportsStream[] = [];
+  const seen = new Set<string>();
+  // Cap channels per network so one brand (e.g. every DAZN regional feed)
+  // cannot flood a card with lookalike options — leave room for others.
+  const MAX_PER_NETWORK = 3;
+  const networkCount = new Map<string, number>();
+  for (const { entry, tier } of scored) {
     if (seen.has(entry.url)) continue;
     const entryNetwork = matchOfficialNetwork(ScrapeEngine.cleanTitle(entry.title))?.id || matchOfficialNetwork(entry.group || '')?.id || '';
     if (entryNetwork) {
-     const count = networkCount.get(entryNetwork) || 0;
-     if (count >= MAX_PER_NETWORK) continue;
-     networkCount.set(entryNetwork, count + 1);
+      const count = networkCount.get(entryNetwork) || 0;
+      if (count >= MAX_PER_NETWORK) continue;
+      networkCount.set(entryNetwork, count + 1);
     }
     seen.add(entry.url);
     const channelTitle = ScrapeEngine.cleanTitle(entry.title);
-   streams.push({ id: `${event.id}-stream-${streams.length}`, title: channelTitle, thumbnailUrl: entry.logo || '', streamManifestUrl: entry.url, userAgent: entry.userAgent || '', referer: entry.referer || '', server: matchOfficialNetwork(channelTitle)?.name || 'IPTV' });
-   if (streams.length >= 16) break;
+    // verified: the channel title exactly equals a broadcast name from ESPN
+    // (tier 3) — the strongest signal the channel is airing THIS match.
+    // Network-variant feeds keep verified:false so the player warns honestly.
+    streams.push({ id: `${event.id}-stream-${streams.length}`, title: channelTitle, thumbnailUrl: entry.logo || '', streamManifestUrl: entry.url, userAgent: entry.userAgent || '', referer: entry.referer || '', server: matchOfficialNetwork(channelTitle)?.name || 'IPTV', verified: tier === 3 });
+    if (streams.length >= 16) break;
   }
   streams.sort((a, b) => Number(isStreamDead(a.streamManifestUrl)) - Number(isStreamDead(b.streamManifestUrl)));
   return {...event, streams, streamMatch: streams.length ? mode: 'none' };
- });
+  });
  await mergeEpicServers(enriched);
  return enriched;
  }
@@ -2721,12 +2782,16 @@ fastify.get('/api/v1/empire', async (request, reply) => {
   }
  for (const [index, entry] of epicEntries.entries()) {
  if (!entry.url || isStreamDead(entry.url) || isQuarantined(entry.url)) continue;
- const label = /play\.php\?id=|tolive\//i.test(entry.url) ? 'Player Link' : /\.mpd(\?|$)/i.test(entry.url) ? 'Decrypted DASH' : /\.m3u8(\?|$)/i.test(entry.url) ? 'Decrypted HLS' : 'Stream';
- parts.push({
- id: `empire-epic-${index}`,
- category: 'SPORTS',
- title: `EpicSport ${label} ${index + 1}`,
- description: `${label} • ${(() => { try { return new URL(entry.url).hostname; } catch { return 'epicsport'; } })()}${entry.clearkey ? ' • ClearKey ready' : ''}`,
+  const label = /play\.php\?id=|tolive\//i.test(entry.url) ? 'Player Link' : /\.mpd(\?|$)/i.test(entry.url) ? 'Decrypted DASH' : /\.m3u8(\?|$)/i.test(entry.url) ? 'Decrypted HLS' : 'Stream';
+  // Keep the fixture name from the source page in the description — the player's
+  // dynamic search uses title+description, so without it a match card can never
+  // find (or reject) the right fixture in this pool.
+  const matchName = entry.title && entry.title !== 'EpicSport Stream' ? entry.title : '';
+  parts.push({
+  id: `empire-epic-${index}`,
+  category: 'SPORTS',
+  title: `EpicSport ${label} ${index + 1}`,
+  description: `${label} • ${(() => { try { return new URL(entry.url).hostname; } catch { return 'epicsport'; } })()}${entry.clearkey ? ' • ClearKey ready' : ''}${matchName ? ` • ${matchName}` : ''}`,
  thumbnailUrl: '',
  streamManifestUrl: entry.url,
  isLive: true,
