@@ -2656,6 +2656,37 @@ fastify.get('/api/v1/epic-scan', async (request, reply) => {
  }
 });
 
+// 7c. SCOUT INGEST — the Cloudflare scout worker (worker/) scrapes + decrypts
+//     EpicSport streams off-Render and posts the healthy links here. Render
+//     only merges (cheap) and stamps epic:worker_ts so its own scrape cycle
+//     can stand down while the scout keeps the pool fresh.
+fastify.post('/api/v1/epic/ingest', async (request, reply) => {
+  const secret = process.env.WORKER_SECRET || '';
+  if (!secret) return reply.code(503).send({ status: 'error', message: 'Worker ingest not configured' });
+  const provided = String(request.headers['x-worker-secret'] || '');
+  if (provided !== secret) return reply.code(401).send({ status: 'error', message: 'Unauthorized' });
+  const body = (request.body || {}) as { entries?: PlaylistEntry[] };
+  const incoming = Array.isArray(body.entries) ? body.entries.slice(0, 25) : [];
+  const streamPattern = /\.m3u8(\?|$)|\.mpd(\?|$)|\.mp4(\?|$)/i;
+  const clean = incoming.filter((e) => e && typeof e.url === 'string' && /^https?:\/\//.test(e.url) && streamPattern.test(e.url));
+  if (!clean.length) return reply.code(400).send({ status: 'error', message: 'No valid entries' });
+  const normalized: PlaylistEntry[] = clean.map((e) => ({
+    url: e.url,
+    title: e.title || 'EpicSport Stream',
+    logo: e.logo || '',
+    group: 'EpicSport',
+    tvgId: e.tvgId || '',
+    country: e.country || '',
+    userAgent: e.userAgent || '',
+    referer: e.referer || '',
+    clearkey: e.clearkey || ''
+  }));
+  const size = await EpicPool.append(normalized);
+  await cacheSet('epic:worker_ts', String(Date.now()), 30 * 60);
+  console.log(`[SCOUT] Ingested ${normalized.length} link(s) -> pool ${size}`);
+  return { status: 'success', added: normalized.length, poolSize: size };
+});
+
 // 7b. DEEP-SCAN ENDPOINT — multi-layer deobfuscation against any public page:
 //     fetches the page, runs fixpoint decoding (base64/XOR/percent/packer/etc.),
 //     returns every stream found with its decoding chain + proxy-ready URL.
@@ -2852,10 +2883,17 @@ const start = async () => {
  streamScanTimer.unref();
  // Non-stop EpicSport harvester: every cycle scrapes, health-checks, and MERGES
  // the results into the rolling pool — links accumulate, stale ones get pruned.
- const epicCycle = async () => {
-  try {
-   if (proxyInflight >= PROXY_LOAD_SHED) { console.log(`[EPIC] Shed: ${proxyInflight} stream(s) in flight — skipping scan cycle`); return; }
-    const found = await EpicSportScraper.scrape(EPIC_SCAN_MAX_MATCHES);
+  const epicCycle = async () => {
+   try {
+    if (proxyInflight >= PROXY_LOAD_SHED) { console.log(`[EPIC] Shed: ${proxyInflight} stream(s) in flight — skipping scan cycle`); return; }
+    // Scout stand-down: if the Cloudflare scout refreshed the pool recently,
+    // Render skips its own scrape and saves the CPU for serving viewers.
+    const workerStamp = Number.parseInt((await cacheGet('epic:worker_ts')) || '0', 10);
+    if (workerStamp && Date.now() - workerStamp < 20 * 60 * 1000) {
+     console.log('[EPIC] Scout refreshed the pool recently — skipping Render scrape');
+     return;
+    }
+     const found = await EpicSportScraper.scrape(EPIC_SCAN_MAX_MATCHES);
    if (found.length) {
     const size = await EpicPool.merge(found);
     console.log(`[EPIC] Pool merged -> ${size} healthy link(s)`);

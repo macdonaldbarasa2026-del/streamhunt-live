@@ -1,0 +1,16 @@
+name = "streamhunt-scout"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+# Cron: every 5 min — mirrors Render's old epic cycle cadence.
+# 288 invocations/day, trivially inside the 100k/day free tier.
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+RENDER_INGEST_URL = "https://streamhunt.onrender.com/api/v1/epic/ingest"
+MAX_CATEGORIES = "6"
+MAX_MATCHES = "8"
+MAX_EMBEDS = "15"
+MAX_PROBES = "10"
+MAX_ENTRIES = "25"
