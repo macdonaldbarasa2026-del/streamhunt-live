@@ -880,6 +880,305 @@ main.view {
   }
 }
 
+.hero {
+  position: relative;
+  isolation: isolate;
+  min-height: 310px;
+  margin: 4px 16px 20px;
+  padding: 26px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 20px;
+  border-color: rgba(190, 213, 255, .2);
+  background:
+    linear-gradient(90deg, rgba(7, 10, 19, .97) 0%, rgba(7, 10, 19, .84) 48%, rgba(7, 10, 19, .2) 100%),
+    linear-gradient(0deg, rgba(7, 10, 19, .52), transparent 68%),
+    url('/images/stadium.jpg') center 46% / cover no-repeat,
+    #111729;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, .34), inset 0 1px 0 rgba(255, 255, 255, .08);
+}
+.hero-copy { position: relative; z-index: 2; max-width: 620px; }
+.hero-kicker, .feature-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #c6d1e6;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+}
+.hero-kicker i {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid rgba(255, 89, 113, .38);
+  border-radius: 999px;
+  background: rgba(255, 77, 109, .14);
+  color: #ff8293;
+  font-size: 9px;
+  font-style: normal;
+  letter-spacing: .8px;
+}
+.hero-kicker i::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ff5b73;
+  box-shadow: 0 0 10px rgba(255, 91, 115, .8);
+}
+.hero-copy h1 {
+  margin: 13px 0 9px;
+  color: #fff;
+  font-size: clamp(32px, 5vw, 52px);
+  font-weight: 900;
+  letter-spacing: -1.8px;
+  line-height: 1.02;
+}
+.hero-copy h1 span {
+  color: #b8f56e;
+  background: linear-gradient(100deg, #c8ff79, #65dbd4);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+.hero-copy p {
+  max-width: 48ch;
+  margin: 0;
+  color: #c0c8d6;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.hero-cta {
+  min-height: 42px;
+  margin-top: 17px;
+  padding: 0 15px;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  border: 1px solid rgba(206, 255, 135, .28);
+  border-radius: 12px;
+  background: linear-gradient(120deg, #b8f56e, #7edd9b);
+  box-shadow: 0 8px 22px rgba(132, 227, 133, .2);
+  color: #0c1711;
+  font-size: 12px;
+  font-weight: 800;
+  transition: transform .18s, box-shadow .18s;
+}
+.hero-cta:active { transform: scale(.97); }
+.hero-cta:focus-visible, .feature-card:focus-visible {
+  outline: 2px solid #c8ff79;
+  outline-offset: 3px;
+}
+.hero-cta svg, .feature-arrow svg { width: 16px; height: 16px; }
+.hero-stats {
+  position: relative;
+  z-index: 2;
+  align-self: end;
+  padding: 11px 6px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 15px;
+  background: rgba(8, 12, 23, .62);
+  backdrop-filter: blur(12px);
+}
+.hero-stats .stat { padding-inline: 12px; }
+.hero-stats .stat b { font-size: 18px; }
+.featured-section { margin: 0 0 24px; }
+.featured-heading {
+  padding: 0 18px 11px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.featured-heading h2 {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: -.2px;
+}
+.featured-heading span {
+  color: #91a0b8;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+.featured-grid {
+  padding: 0 18px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 13px;
+}
+.feature-card {
+  position: relative;
+  min-width: 0;
+  min-height: 174px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid rgba(159, 178, 221, .2);
+  border-radius: 17px;
+  background: linear-gradient(145deg, #1d2b45, #101727);
+  color: var(--text);
+  text-align: left;
+  isolation: isolate;
+  scroll-snap-align: start;
+  transition: transform .18s, border-color .18s, box-shadow .18s;
+}
+.feature-card:active { transform: scale(.98); }
+.feature-card:hover {
+  border-color: rgba(184, 245, 110, .55);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, .28);
+}
+.feature-cover {
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform .45s;
+}
+.feature-card:hover .feature-cover { transform: scale(1.045); }
+.feature-card::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(7, 10, 19, .88), rgba(7, 10, 19, .12)),
+    linear-gradient(0deg, rgba(7, 10, 19, .72), transparent 74%);
+}
+.feature-card-tv {
+  background:
+    radial-gradient(ellipse at 75% 30%, rgba(0, 194, 255, .25), transparent 55%),
+    linear-gradient(145deg, #1a2841, #0d1423);
+}
+.feature-card-tv::after {
+  background: linear-gradient(90deg, rgba(7, 10, 19, .92), rgba(7, 10, 19, .18)),
+    linear-gradient(0deg, rgba(7, 10, 19, .8), transparent 80%);
+}
+.channel-art {
+  position: absolute;
+  z-index: -1;
+  top: 16px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+}
+.channel-logo {
+  width: 42px;
+  height: 42px;
+  margin-left: -7px;
+  padding: 5px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, .2);
+  border-radius: 12px;
+  background: rgba(10, 14, 26, .86);
+  box-shadow: 0 5px 14px rgba(0, 0, 0, .28);
+}
+.channel-logo img { width: 100%; height: 100%; object-fit: contain; }
+.feature-content {
+  position: absolute;
+  z-index: 1;
+  right: 14px;
+  bottom: 14px;
+  left: 15px;
+  display: grid;
+  gap: 5px;
+}
+.feature-content .feature-kicker { color: #c8ff79; font-size: 8px; }
+.feature-content strong { color: #fff; font-size: 16px; letter-spacing: -.25px; }
+.feature-content small { color: #c1cad8; font-size: 10px; line-height: 1.4; }
+.feature-arrow {
+  position: absolute;
+  z-index: 1;
+  top: 12px;
+  left: 12px;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, .2);
+  border-radius: 10px;
+  background: rgba(8, 12, 23, .52);
+  color: #fff;
+  backdrop-filter: blur(8px);
+}
+
+@media (min-width: 720px) {
+  .hero { min-height: 330px; margin: 12px 24px 24px; padding: 32px; }
+  .hero-stats .stat { padding-inline: 15px; }
+  .featured-heading { padding-inline: 24px; }
+  .featured-grid { padding-inline: 24px; gap: 16px; }
+  .feature-card { min-height: 200px; border-radius: 20px; }
+  .feature-content { right: 18px; bottom: 18px; left: 18px; }
+  .feature-content strong { font-size: 18px; }
+}
+@media (max-width: 719px) {
+  .hero {
+    min-height: 355px;
+    padding: 24px 20px 18px;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: end;
+    gap: 15px;
+    background-position: center, center, 59% center, center;
+  }
+  .hero-copy h1 { font-size: clamp(34px, 9vw, 46px); }
+  .hero-copy p { max-width: 39ch; font-size: 12px; }
+  .hero-stats { justify-self: start; padding: 9px 5px; }
+  .hero-stats .stat { padding-inline: 10px; }
+  .featured-heading { padding-inline: 16px; }
+  .featured-grid {
+    display: flex;
+    overflow-x: auto;
+    padding: 0 16px 8px;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+  .featured-grid::-webkit-scrollbar { display: none; }
+  .feature-card { flex: 0 0 min(78vw, 290px); min-height: 168px; }
+}
+@media (max-width: 380px) {
+  .hero { margin-inline: 12px; padding-inline: 16px; }
+  .hero-stats .stat { padding-inline: 8px; }
+  .featured-grid { padding-inline: 12px; }
+}
+.feed-health {
+  min-height: 28px;
+  margin: -8px 18px 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #aab5c8;
+  font-size: 11px;
+  font-weight: 600;
+}
+.feed-health::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #e7b64f;
+  box-shadow: 0 0 9px rgba(231, 182, 79, .35);
+}
+.feed-health.ready::before {
+  background: #54de9a;
+  box-shadow: 0 0 9px rgba(84, 222, 154, .45);
+}
+.feed-health.problem::before {
+  background: #ff8293;
+  box-shadow: 0 0 9px rgba(255, 91, 115, .45);
+}
+.feature-card-tv .feature-content { right: 96px; }
+@media (max-width: 719px) {
+  .feed-health { margin-inline: 16px; }
+}
 </style>
 </head>
 <body>
@@ -913,13 +1212,27 @@ main.view {
 <!-- HOME -->
 <main class="view active" id="view-home">
   <div class="hero">
-    <span class="hero-name">StreamHunt</span>
+    <div class="hero-copy">
+      <span class="hero-kicker"><i>LIVE</i> SPORTS · TV · MUSIC</span>
+      <h1>Live action.<br><span>One tap away.</span></h1>
+      <p>Find the match, channel or music you’re in the mood for. Explore StreamHunt from one simple home.</p>
+      <button class="hero-cta" id="heroExploreSports" type="button">
+        Explore sports
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+      </button>
+    </div>
     <div class="hero-stats">
       <div class="stat"><b id="statChannels">–</b><span>Channels</span></div>
       <div class="stat"><b id="statSports">–</b><span>Sports</span></div>
       <div class="stat"><b id="statMusic">–</b><span>Music</span></div>
     </div>
   </div>
+  <div class="feed-health" id="feedHealth" role="status" aria-live="polite">Connecting to live feeds…</div>
+
+  <section class="featured-section" aria-label="Explore categories">
+    <div class="featured-heading"><span>EXPLORE</span><h2>Find your next watch</h2></div>
+    <div class="featured-grid" id="featuredGrid"></div>
+  </section>
 
   <section class="rail">
     <div class="rail-head">
@@ -1224,6 +1537,7 @@ const state = {
   searchOpen: false,
   empire: { TV: [], SPORTS: [], MUSIC: [], MOVIES: [], SERIES: [], KIDS: [], NEWS: [], DOCS: [] },
   matches: [],
+  feedStatus: { catalog: 'loading', sports: 'loading' },
   matchState: 'active',
   tvCategory: 'TV',
   tvItems: [],
@@ -1274,7 +1588,9 @@ const el = {
   matchRail: document.getElementById('matchRail'),
   epicRail: document.getElementById('epicRail'),
   tvRail: document.getElementById('tvRail'),
-  musicRail: document.getElementById('musicRail')
+  musicRail: document.getElementById('musicRail'),
+  featuredGrid: document.getElementById('featuredGrid'),
+  feedHealth: document.getElementById('feedHealth')
 };
 
 // ---------- AD BANNER PLACEMENTS ----------
@@ -1750,6 +2066,36 @@ function setView(view) {
 document.querySelectorAll('.tabbar .tab').forEach((tab) => {
   tab.addEventListener('click', () => setView(tab.dataset.view));
 });
+document.getElementById('heroExploreSports').addEventListener('click', () => setView('sports'));
+
+function renderFeedHealth() {
+  const { catalog, sports } = state.feedStatus;
+  const status = el.feedHealth;
+  status.classList.remove('ready', 'problem');
+  if (!navigator.onLine) {
+    status.textContent = 'No network connection — reconnect to load live feeds.';
+    status.classList.add('problem');
+  } else if (catalog === 'loading' || sports === 'loading') {
+    status.textContent = 'Internet connected · checking live feeds…';
+  } else if (catalog === 'error' && sports === 'error') {
+    status.textContent = 'Internet connected · live feeds are temporarily unavailable.';
+    status.classList.add('problem');
+  } else if (catalog === 'error' || sports === 'error') {
+    status.textContent = 'Internet connected · some live content is temporarily unavailable.';
+    status.classList.add('problem');
+  } else {
+    status.textContent = 'Connected · live feeds are ready.';
+    status.classList.add('ready');
+  }
+}
+
+window.addEventListener('online', () => {
+  state.feedStatus.catalog = 'loading';
+  state.feedStatus.sports = 'loading';
+  renderFeedHealth();
+  Promise.all([loadEmpire(), loadMatches()]).then(renderAll);
+});
+window.addEventListener('offline', renderFeedHealth);
 
 // ---------- DATA LOADERS ----------
 async function loadCountries() {
@@ -1781,6 +2127,8 @@ function splitEmpire(data) {
 
 async function loadEmpire(opts = {}) {
   const { refresh = false, category = '', store = true } = opts;
+  state.feedStatus.catalog = 'loading';
+  renderFeedHealth();
   const params = new URLSearchParams({ limit: '600' });
   if (refresh) params.set('epic', 'live');
   if (category) params.set('category', category);
@@ -1790,11 +2138,15 @@ async function loadEmpire(opts = {}) {
     if (!res.ok) throw new Error('empire failed');
     const json = await res.json();
     const data = Array.isArray(json.data) ? json.data : [];
+    state.feedStatus.catalog = 'ready';
     if (store) splitEmpire(data);
+    renderFeedHealth();
     return data;
   } catch (e) {
     console.error(e);
-    showToast('Could not reach the feed. Tap refresh.', 'error');
+    state.feedStatus.catalog = 'error';
+    renderFeedHealth();
+    showToast('The live catalog could not be loaded. Check the feed status and try refresh.', 'error');
     return [];
   }
 }
@@ -1819,9 +2171,32 @@ function renderHome() {
   document.getElementById('tvCount').textContent = TV.length ? `${TV.length}` : '';
   document.getElementById('musicCount').textContent = MUSIC.length ? `${MUSIC.length}` : '';
 
+  const channelArt = state.empire.TV.filter((item) => item.thumbnailUrl).slice(0, 3);
+  const channelLogos = channelArt.length
+    ? channelArt.map((item) => `<span class="channel-logo"><img src="${escapeHtml(item.thumbnailUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true;this.parentElement.textContent='TV'"></span>`).join('')
+    : '<span class="channel-logo">TV</span><span class="channel-logo">HD</span><span class="channel-logo">LIVE</span>';
+  el.featuredGrid.innerHTML = `
+    <button class="feature-card" type="button" data-feature-view="sports" aria-label="Explore live sports">
+      <img class="feature-cover" src="/images/football-player.jpg" alt="" loading="lazy">
+      <span class="feature-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
+      <span class="feature-content"><span class="feature-kicker">MATCHDAY</span><strong>Sports, live</strong><small>${matches.length ? `${matches.length} fixtures to explore` : 'Find live matches and sports channels'}</small></span>
+    </button>
+    <button class="feature-card feature-card-tv" type="button" data-feature-view="tv" aria-label="Explore TV channels">
+      <span class="channel-art" aria-hidden="true">${channelLogos}</span>
+      <span class="feature-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
+      <span class="feature-content"><span class="feature-kicker">AROUND THE WORLD</span><strong>TV channels</strong><small>${state.empire.TV.length ? `${state.empire.TV.length.toLocaleString()} channels to browse` : 'News, shows and more'}</small></span>
+    </button>
+    <button class="feature-card" type="button" data-feature-view="music" aria-label="Explore music channels">
+      <img class="feature-cover" src="/images/concert.jpg" alt="" loading="lazy">
+      <span class="feature-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
+      <span class="feature-content"><span class="feature-kicker">SOUND ON</span><strong>Music, nonstop</strong><small>${state.empire.MUSIC.length ? `${state.empire.MUSIC.length.toLocaleString()} music channels` : 'Discover music from around the world'}</small></span>
+    </button>`;
+
   el.matchRail.innerHTML = matches.length
     ? matches.slice(0, 12).map((m) => matchCard(m)).join('')
-    : emptyState('No live matches right now', 'Fixtures appear as soon as the provider publishes them.');
+    : state.feedStatus.sports === 'error'
+      ? emptyState('Fixtures temporarily unavailable', 'Your internet is connected, but the live fixtures service did not respond. Tap refresh to try again.')
+      : emptyState('No live matches right now', 'Fixtures appear as soon as the provider publishes them.');
   // Home rail: Epic decrypted links AND every other live network channel,
   // interleaved — the source pool is bigger than Epic alone.
   const otherLinks = SPORTS.filter((i) => !/empire-epic/i.test(i.id) && !/decrypt/i.test(i.description || ''));
@@ -1840,10 +2215,14 @@ function renderHome() {
     : emptyState('Scanning for live links…', 'Working streams from EpicSport and every network land here. Hit refresh to rescan.');
   el.tvRail.innerHTML = TV.length
     ? TV.slice(0, 14).map((i) => cardHtml(i)).join('')
-    : skeletons(6);
+    : state.feedStatus.catalog === 'error'
+      ? emptyState('Channels could not load', 'The live catalog is temporarily unavailable. Tap refresh to try again.')
+      : skeletons(6);
   el.musicRail.innerHTML = MUSIC.length
     ? MUSIC.slice(0, 14).map((i) => cardHtml(i)).join('')
-    : skeletons(6);
+    : state.feedStatus.catalog === 'error'
+      ? emptyState('Music could not load', 'The live catalog is temporarily unavailable. Tap refresh to try again.')
+      : skeletons(6);
 }
 
 function renderSports() {
@@ -1856,7 +2235,7 @@ function renderSports() {
   const competitionCount = new Set(state.matches.map((m) => m.league || 'Other')).size;
   el.matchStatus.textContent = state.matches.length
     ? `${state.matches.length} fixture(s) across ${competitionCount} competition${competitionCount > 1 ? 's' : ''}`
-    : 'Loading fixtures…';
+    : state.feedStatus.sports === 'error' ? 'Live fixtures are temporarily unavailable.' : 'Loading fixtures…';
   el.matchGrid.innerHTML = state.matches.length
     ? groups.map((g) => `
         <div class="league-section">
@@ -1866,7 +2245,9 @@ function renderSports() {
           </div>
         </div>
         ${g.matches.map(matchCard).join('')}`).join('')
-    : emptyState('No fixtures found', 'Try changing the filter or come back a bit later.');
+    : state.feedStatus.sports === 'error'
+      ? emptyState('Could not load fixtures', 'Your internet may be connected; the live fixtures service did not respond. Try refreshing in a moment.')
+      : emptyState('No fixtures found', 'Try changing the filter or come back a bit later.');
 
   // Inline ad slot: after the 4th fixture card, only when genuinely visible.
   if (state.matches.length > 5) {
@@ -1891,10 +2272,14 @@ function renderSports() {
   document.getElementById('sportsChannelsCount').textContent = combined.length ? `${combined.length}` : '';
   el.sportsStatus.textContent = combined.length
     ? `${channels.length} network channel${channels.length === 1 ? '' : 's'} from ${networks.size || Math.max(1, new Set(channels.map((c) => (c.description || '').split('•')[0].trim())).size)} provider(s) + ${epicList.length} decrypted Epic source${epicList.length === 1 ? '' : 's'}`
-    : 'Loading sports sources…';
+    : state.feedStatus.catalog === 'error'
+      ? 'The live catalog is temporarily unavailable.'
+      : 'Loading sports sources…';
   el.sportsGrid.innerHTML = combined.length
     ? combined.map((i) => cardHtml(i, true)).join('')
-    : emptyState('No sports sources yet', 'Tap refresh — official networks (TNT, Sky, ESPN…) load from the catalog while Epic decodes in the background.');
+    : state.feedStatus.catalog === 'error'
+      ? emptyState('Sports sources could not load', 'The live catalog is temporarily unavailable. Tap refresh to try again.')
+      : emptyState('No sports sources yet', 'Tap refresh — sports channels load from the catalog while live fixtures update in the background.');
 
   el.epicStatus.textContent = epicList.length ? `${epicList.length} decrypted source(s) ready` : 'Scanning EpicSport hosts…';
   el.epicGrid.innerHTML = epicList.length
@@ -1909,17 +2294,22 @@ function renderTv() {
   const categoryName = state.tvCategory === 'TV' ? 'channels' : state.tvCategory.toLowerCase();
   el.tvGrid.innerHTML = list.length
     ? list.map((i) => cardHtml(i)).join('')
-    : emptyState(`No ${categoryName} found`, state.query ? `Nothing matches “${state.query}”.` : 'Try another country or category, or refresh.');
+    : state.feedStatus.catalog === 'error'
+      ? emptyState('Channels could not load', 'The live catalog is temporarily unavailable. Tap refresh to try again.')
+      : emptyState(`No ${categoryName} found`, state.query ? `Nothing matches “${state.query}”.` : 'Try another country or category, or refresh.');
 }
 
 function renderMusic() {
   const { MUSIC } = applySearch();
   el.musicGrid.innerHTML = MUSIC.length
     ? MUSIC.map((i) => cardHtml(i)).join('')
-    : emptyState('No music channels', state.query ? `Nothing matches “${state.query}”.` : 'Tap refresh to reload.');
+    : state.feedStatus.catalog === 'error'
+      ? emptyState('Music could not load', 'The live catalog is temporarily unavailable. Tap refresh to try again.')
+      : emptyState('No music channels', state.query ? `Nothing matches “${state.query}”.` : 'Tap refresh to reload.');
 }
 
 function renderAll() {
+  renderFeedHealth();
   renderHome();
   renderSports();
   renderTv();
@@ -1928,6 +2318,8 @@ function renderAll() {
 
 // ---------- MATCHES ----------
 async function loadMatches() {
+  state.feedStatus.sports = 'loading';
+  renderFeedHealth();
   el.matchStatus.textContent = 'Loading fixtures…';
   try {
     const params = new URLSearchParams({ limit: '80' });
@@ -1936,9 +2328,12 @@ async function loadMatches() {
     if (!res.ok) throw new Error('events failed');
     const json = await res.json();
     state.matches = Array.isArray(json.data) ? json.data : [];
+    state.feedStatus.sports = 'ready';
+    renderFeedHealth();
   } catch (e) {
     console.error(e);
-    state.matches = [];
+    state.feedStatus.sports = 'error';
+    renderFeedHealth();
   }
 }
 
@@ -2780,6 +3175,11 @@ async function shareMatch(match) {
 
 // Global click routing for cards (rails + grids share delegation)
 document.body.addEventListener('click', (e) => {
+  const feature = e.target.closest('[data-feature-view]');
+  if (feature) {
+    setView(feature.dataset.featureView);
+    return;
+  }
   const shareChip = e.target.closest('.match-share');
   if (shareChip) {
     const card = shareChip.closest('[data-event]');
