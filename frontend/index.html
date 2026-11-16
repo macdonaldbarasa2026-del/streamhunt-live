@@ -248,10 +248,18 @@ main.view.active { display: block; }
 }
 .card-media {
   position: relative; width: 100%; aspect-ratio: 16/10;
-  background: linear-gradient(135deg, var(--surface-2), #0f1830);
+  background: linear-gradient(160deg, #1d2850 0%, #131c38 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.06), inset 0 -14px 24px -18px rgba(0,194,255,.25);
   display: grid; place-items: center; overflow: hidden;
 }
-.card-media img { width: 100%; height: 100%; object-fit: contain; padding: 10px; }
+.card-media img {
+  width: 100%; height: 100%; object-fit: contain; padding: 10px;
+  filter: brightness(1.14) contrast(1.05) saturate(1.07);
+  animation: imgIn .45s ease both;
+  transition: filter .25s ease, transform .25s ease;
+}
+.card:hover .card-media img { filter: brightness(1.24) contrast(1.07) saturate(1.12); transform: scale(1.045); }
+@keyframes imgIn { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: scale(1); } }
 .card-media img.fallback-logo { padding: 18px; }
 .card-media .fallback {
   font-size: 28px; font-weight: 900;
@@ -330,11 +338,13 @@ main.view.active { display: block; }
 }
 .team-logo {
   width: 28px; height: 28px; border-radius: 8px; flex: none;
-  background: var(--surface-2); border: 1px solid var(--border);
+  background: linear-gradient(135deg, #202b52, #172040);
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.07);
   display: grid; place-items: center; overflow: hidden;
   font-size: 11px; font-weight: 800; color: var(--accent);
 }
-.team-logo img { width: 100%; height: 100%; object-fit: contain; }
+.team-logo img { width: 100%; height: 100%; object-fit: contain; filter: brightness(1.16) contrast(1.05) saturate(1.08); }
 .team-logo .team-logo-fallback {
   display: grid; width: 100%; height: 100%; place-items: center;
   border-radius: inherit; background: linear-gradient(135deg, rgba(109,92,255,.24), rgba(0,194,255,.14));
@@ -2097,10 +2107,32 @@ window.addEventListener('online', () => {
 });
 window.addEventListener('offline', renderFeedHealth);
 
+// ---------- 502-SAFE FETCH ----------
+// Render free tier serves 502 briefly while a deploy switches over or the
+// instance wakes from hibernation. Retry those transparently so users never
+// see the error; a small "warming up" toast shows only if it lingers.
+const RETRYABLE_STATUS = new Set([502, 503, 504]);
+let warmingNoticeShown = false;
+async function fetchRetry(url, opts = {}, tries = 4) {
+  let lastErr;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const res = await fetch(url, opts);
+      if (!RETRYABLE_STATUS.has(res.status) || i === tries - 1) return res;
+      lastErr = new Error(`upstream ${res.status}`);
+    } catch (err) {
+      lastErr = err;
+    }
+    if (!warmingNoticeShown) { showToast('Service warming up — retrying…'); warmingNoticeShown = true; }
+    await new Promise((r) => setTimeout(r, 700 * (i + 1)));
+  }
+  throw lastErr;
+}
+
 // ---------- DATA LOADERS ----------
 async function loadCountries() {
   try {
-    const res = await fetch('/api/v1/countries');
+    const res = await fetchRetry('/api/v1/countries');
     if (!res.ok) throw new Error('countries');
     const json = await res.json();
     state.countries = Array.isArray(json.data) ? json.data : [];
@@ -2134,7 +2166,7 @@ async function loadEmpire(opts = {}) {
   if (category) params.set('category', category);
   if (state.country !== 'all') params.set('country', state.country);
   try {
-    const res = await fetch(`/api/v1/empire?${params.toString()}`);
+    const res = await fetchRetry(`/api/v1/empire?${params.toString()}`);
     if (!res.ok) throw new Error('empire failed');
     const json = await res.json();
     const data = Array.isArray(json.data) ? json.data : [];
@@ -2324,7 +2356,7 @@ async function loadMatches() {
   try {
     const params = new URLSearchParams({ limit: '80' });
     if (state.matchState !== 'active') params.set('state', state.matchState);
-    const res = await fetch(`/api/v1/sports/events?${params.toString()}`);
+    const res = await fetchRetry(`/api/v1/sports/events?${params.toString()}`);
     if (!res.ok) throw new Error('events failed');
     const json = await res.json();
     state.matches = Array.isArray(json.data) ? json.data : [];
