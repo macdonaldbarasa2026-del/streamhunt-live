@@ -2100,8 +2100,10 @@ function stopStallWatchdog() {
 }
 
 // Stall watchdog: mid-playback freezes (buffer stalls, dead segments) used to hang
-// forever. Now: no progress for 12s -> one in-place recovery, then fail over to
-// the next source. Power-cycle count resets on any successful start below.
+// forever. Now: no progress for 15s -> one in-place recovery, then a quality
+// downshift, then fail over to the next source. Stalls are cumulative within a
+// source (the old reset-after-downshift let recover<->downshift loop forever),
+// and any forward progress starts the ladder fresh.
 function startStallWatchdog(token) {
   stopStallWatchdog();
   const progress = { time: el.video.currentTime, at: Date.now(), stalls: 0 };
@@ -2110,9 +2112,10 @@ function startStallWatchdog(token) {
     if (el.video.paused || el.video.seeking) { progress.at = Date.now(); return; }
     const current = el.video.currentTime;
     if (current > progress.time + 0.1) { progress.time = current; progress.at = Date.now(); progress.stalls = 0; return; }
-    if (Date.now() - progress.at < 12000) return;
-    progress.stalls += 1;
+    if (Date.now() - progress.at < 15000) return;
     progress.at = Date.now();
+    progress.stalls += 1;
+    if (state.sourceStats) state.sourceStats.stalls += 1;
     if (progress.stalls === 1) {
       showToast('Stream hiccup — recovering…');
       if (state.hls) { try { state.hls.startLoad(); } catch {} }
@@ -2121,7 +2124,6 @@ function startStallWatchdog(token) {
     }
     if (progress.stalls === 2 && qualityDownshift()) {
       showToast('Dropping quality to stop the lag…');
-      progress.stalls = 0;
       return;
     }
     advanceSource(token);
@@ -2163,7 +2165,7 @@ function recentlyDeadStandby(item) {
   return Boolean(item && item.standbyAt && Date.now() - item.standbyAt < 90000 && item.standbyAlive === false);
 }
 
-function reportFailedSource(item) {
+function reportFailedSource(item, stats) {
   const url = item && item.streamManifestUrl;
   if (!url || state.reportedUrls.has(url)) return;
   state.reportedUrls.add(url);
@@ -2171,7 +2173,16 @@ function reportFailedSource(item) {
     fetch('/api/v1/stream-report', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ url, referer: item.referer || '', ua: item.userAgent || '', title: item.title || '' })
+      body: JSON.stringify({
+        url, referer: item.referer || '', ua: item.userAgent || '', title: item.title || '',
+        // Health telemetry piggybacked on the existing report — lets the
+        // backend rank chronically stalling sources. Unknown fields are
+        // ignored by older server versions.
+        stats: stats ? {
+          nonFatal: stats.nonFatal, netFatal: stats.netFatal, mediaFatal: stats.mediaFatal,
+          gaps: stats.gaps, stalls: stats.stalls, switches: stats.switches
+        } : null
+      })
     }).catch(() => {});
   } catch {}
 }
@@ -2197,6 +2208,7 @@ function advanceSource(token) {
   noteSourceSwitch();
   clearStreamTimer();
   stopStallWatchdog();
+  if (state.sourceStats) state.sourceStats.switches += 1;
   if (state.hls) { state.hls.destroy(); state.hls = null; }
   el.video.pause();
   el.video.removeAttribute('src');
@@ -2207,7 +2219,7 @@ function advanceSource(token) {
     tryPlaybackSource(token);
   } else {
     const failed = state.queue[state.queueIndex];
-    if (failed) reportFailedSource(failed);
+    if (failed) reportFailedSource(failed, state.sourceStats);
     handleStreamFailure();
   }
 }
@@ -2229,7 +2241,21 @@ function tryPlaybackSource(token) {
     const startup = hlsStartupQuality();
     const hls = new Hls({
       enableWorker: true,
-      lowLatencyMode: true,
+      // lowLatencyMode pinned playback to the live edge (~0 forward buffer) and
+      // was the #1 client-side stall cause over jittery proxied sources. Off =
+      // a real buffer cushion ahead of the playhead; latency trade-off is
+      // seconds that a relayed feed cannot deliver reliably anyway.
+      lowLatencyMode: false,
+      // Ride ~5 segments behind the live edge (default 3) so brief CDN blips
+      // and proxy hiccups never empty the forward buffer.
+      liveSyncDurationCount: 5,
+      // Forward buffer budget: keep up to 30s buffered ahead (60s/60MB ceiling
+      // when the network is generous) so stalls need ~30s of dead bandwidth
+      // instead of ~3s before the player freezes.
+      maxBufferLength: 30,
+      maxMaxBufferLength: 60,
+      maxBufferSize: 60,
+      startFragPrefetch: true,
       startLevel: startup.startLevel,
       abrEwmaDefaultEstimate: startup.abrEwmaDefaultEstimate,
       abrBandWidthUpFactor: startup.abrBandWidthUpFactor,
@@ -2277,9 +2303,26 @@ function tryPlaybackSource(token) {
     // attempts so a recovering CDN has time to come back), media errors get a
     // recoverMediaError pass; only persistent fatal errors fail over.
     let netRetries = 0;
+    // A successful fragment download resets the in-place network retry budget —
+    // previously 4 lifetime errors on one hls instance meant every later blip
+    // failed the source over instantly, killing marginal-but-recoverable feeds.
+    hls.on(Hls.Events.FRAG_BUFFERED, () => { netRetries = 0; });
     hls.on(Hls.Events.ERROR, (_event, data) => {
-      if (!data || !data.fatal || token !== state.streamToken) return;
+      if (!data || token !== state.streamToken) return;
+      const stats = state.sourceStats;
+      // Non-fatal errors were previously ignored entirely. Most matter only as
+      // telemetry, except playlist gaps (common on scraped live sources): jump
+      // the playhead over the gap instead of waiting for the stall watchdog.
+      if (!data.fatal) {
+        if (stats) stats.nonFatal += 1;
+        if (data.details === Hls.ErrorDetails.FRAG_GAP && el.video.buffered.length) {
+          if (stats) stats.gaps += 1;
+          try { el.video.currentTime = el.video.buffered.end(el.video.buffered.length - 1) + 0.1; } catch {}
+        }
+        return;
+      }
       if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 4) {
+        if (stats) stats.netFatal += 1;
         netRetries += 1;
         setTimeout(() => {
           if (token !== state.streamToken || state.hls !== hls) return;
@@ -2288,6 +2331,7 @@ function tryPlaybackSource(token) {
         return;
       }
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        if (stats) stats.mediaFatal += 1;
         try { hls.recoverMediaError(); return; } catch { fail(); return; }
       }
       fail();
@@ -2343,6 +2387,7 @@ function playQueueItem() {
   updateModalInfo(item);
   state.sourceAttempts = playbackAttempts(item);
   state.sourceIndex = 0;
+  state.sourceStats = { nonFatal: 0, netFatal: 0, mediaFatal: 0, gaps: 0, stalls: 0, switches: 0 };
   tryPlaybackSource(state.streamToken);
 }
 
