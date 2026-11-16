@@ -1,0 +1,15 @@
+name = "streamhunt-edge"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+# Keep-warm floor: refresh edge KV copies of shell + catalog APIs.
+# 96 invocations/day x ~4 entries, well inside the free tier.
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+ORIGIN = "https://streamhunt.onrender.com"
+
+[[kv_namespaces]]
+binding = "CACHE"
+id = "4a2f0890da764c4c8c061a3ee83f1faf"

@@ -2111,7 +2111,11 @@ window.addEventListener('offline', renderFeedHealth);
 // Render free tier serves 502 briefly while a deploy switches over or the
 // instance wakes from hibernation. Retry those transparently so users never
 // see the error; a small "warming up" toast shows only if it lingers.
+// If the origin stays down past all retries, the last resort is the Cloudflare
+// edge mirror (streamhunt-edge worker, KV-warmed catalog) so first-time
+// visitors without the service worker still get their links.
 const RETRYABLE_STATUS = new Set([502, 503, 504]);
+const EDGE_MIRROR = 'https://streamhunt-edge.curlwet.workers.dev';
 let warmingNoticeShown = false;
 async function fetchRetry(url, opts = {}, tries = 4) {
   let lastErr;
@@ -2126,6 +2130,11 @@ async function fetchRetry(url, opts = {}, tries = 4) {
     if (!warmingNoticeShown) { showToast('Service warming up — retrying…'); warmingNoticeShown = true; }
     await new Promise((r) => setTimeout(r, 700 * (i + 1)));
   }
+  // Origin is persistently down — try the edge mirror before giving up.
+  try {
+    const mirrorRes = await fetch(EDGE_MIRROR + new URL(url, location.origin).pathname + new URL(url, location.origin).search, opts);
+    if (mirrorRes.ok) return mirrorRes;
+  } catch (err) { /* mirror unreachable too */ }
   throw lastErr;
 }
 
