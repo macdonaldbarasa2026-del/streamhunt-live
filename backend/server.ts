@@ -1,4 +1,4 @@
-import Fastify, { FastifyInstance } from 'fastify';
+import Fastify, { FastifyInstance, FastifyReply } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import path from 'path';
 import http from 'http';
@@ -253,6 +253,56 @@ class SmartStreamResolver {
  req.end();
  });
  }
+
+ // Streaming variant of resolveStream: hands back the live response socket
+ // instead of slurping the whole body into RAM. Segments are forwarded to the
+ // viewer byte-by-byte (Epic-style stability layer); only playlists/text are
+ // read fully (they are tiny and need rewriting).
+ static async resolveStreamResponse(url: string, sourceUrl?: string): Promise<StreamInfo> {
+ const target = new URL(url);
+ const headers: Record<string, string> = {
+ 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+ 'Accept': '*/*',
+ 'Accept-Language': 'en-US,en;q=0.9',
+ 'Cache-Control': 'no-cache',
+ 'Connection': 'keep-alive'
+ };
+
+ let referer = '';
+ let origin = '';
+
+ if (sourceUrl) {
+ try {
+ const source = new URL(sourceUrl);
+ if (source.hostname.includes('espn.com')) { referer = 'https://www.espn.com/'; origin = 'https://www.espn.com'; }
+ else if (source.hostname.includes('skysports.com')) { referer = 'https://www.skysports.com/'; origin = 'https://www.skysports.com'; }
+ else if (source.hostname.includes('dazn.com')) { referer = 'https://global.dazn.com/'; origin = 'https://global.dazn.com'; }
+ else if (source.hostname.includes('paramountplus.com')) { referer = 'https://www.paramountplus.com/'; origin = 'https://www.paramountplus.com'; }
+ else if (source.hostname.includes('peacocktv.com')) { referer = 'https://www.peacocktv.com/'; origin = 'https://www.peacocktv.com'; }
+ else if (source.hostname.includes('sky.com')) { referer = 'https://www.sky.com/'; origin = 'https://www.sky.com'; }
+ else if (source.hostname.includes('foxsports.com')) { referer = 'https://www.foxsports.com/'; origin = 'https://www.foxsports.com'; }
+ else { referer = sourceUrl; origin = source.origin; }
+ } catch {}
+ }
+
+ if (referer) headers.Referer = referer;
+ if (origin) headers.Origin = origin;
+
+ return new Promise((resolve, reject) => {
+ const lib = target.protocol === 'https:' ? this.https: this.http;
+ const req = lib.request(target, { method: 'GET', headers, timeout: 30000 }, (res) => {
+ resolve({
+ status: res.statusCode || 200,
+ headers: res.headers,
+ finalUrl: target.toString(),
+ stream: res
+ });
+ });
+ req.on('error', reject);
+ req.on('timeout', () => req.destroy(new Error('Smart Resolver Timeout')));
+ req.end();
+ });
+ }
 }
 
 interface ResponseInfo {
@@ -260,6 +310,13 @@ interface ResponseInfo {
  headers: http.IncomingHttpHeaders;
  body: Buffer;
  finalUrl: string;
+}
+
+interface StreamInfo {
+ status: number;
+ headers: http.IncomingHttpHeaders;
+ finalUrl: string;
+ stream: http.IncomingMessage;
 }
 
 // --- BRUTAL FORCE SCRAPER (Enhanced) ---
@@ -2318,6 +2375,15 @@ fastify.get('/api/v1/sports/events', async (request, reply) => {
  }
  const take = Number.parseInt(limit || '', 10);
  if (Number.isFinite(take) && take > 0) events = events.slice(0, take);
+ // Phase D2: demote chronically stalling sources to the end of each match's
+ // server list (drives both the primary pick and the client's failover order).
+ try {
+ for (const event of events) {
+ if (Array.isArray(event.streams) && event.streams.length > 1) {
+ event.streams = await demoteUnhealthyStreams(event.streams) as typeof event.streams;
+ }
+ }
+ } catch (error) { console.log(`[Health] demotion skipped: ${error}`); }
  return { status: 'success', timestamp: new Date().toISOString(), count: events.length, data: events };
  } catch (error) { console.error(error); reply.code(500).send({ status: 'error', message: 'Unable to load sports events' }); }
 });
@@ -2342,6 +2408,46 @@ fastify.get('/api/v1/sports/channels', async (request, reply) => {
 });
 
 // 5. STREAM PROXY (ENHANCED WITH SMART RESOLVER)
+// --- STREAM-THROUGH HELPERS ---
+// Read a response fully with a hard byte cap (playlists/text — small by design).
+function readIncomingFully(stream: http.IncomingMessage, maxBytes = MAX_PROXY_BYTES): Promise<Buffer> {
+ return new Promise((resolve, reject) => {
+ const chunks: Buffer[] = [];
+ let size = 0;
+ stream.on('data', (chunk: Buffer) => {
+ size += chunk.length;
+ if (size > maxBytes) { stream.destroy(); reject(new Error(`Response exceeds ${maxBytes} bytes`)); return; }
+ chunks.push(chunk);
+ });
+ stream.on('end', () => resolve(Buffer.concat(chunks)));
+ stream.on('error', reject);
+ stream.on('aborted', () => reject(new Error('Upstream aborted mid-response')));
+ });
+}
+
+// Hijack the reply and pipe the upstream socket straight to the client.
+// Fastify skips its onSend/onResponse hooks for hijacked replies, so the
+// proxy-inflight load gauge is decremented here instead (onRequest incremented).
+function proxyStreamToRaw(reply: FastifyReply, stream: http.IncomingMessage, status: number, headers: Record<string, string>): void {
+ reply.hijack();
+ const raw = reply.raw;
+ raw.statusCode = status;
+ for (const [name, value] of Object.entries(headers)) {
+ try { raw.setHeader(name, value); } catch {}
+ }
+ let cleaned = false;
+ const cleanup = () => {
+ if (cleaned) return;
+ cleaned = true;
+ if (proxyInflight > 0) proxyInflight--;
+ if (!stream.readableEnded) { try { stream.destroy(); } catch {} }
+ };
+ raw.on('close', cleanup);
+ raw.on('finish', cleanup);
+ stream.on('error', () => { try { raw.end(); } catch {} });
+ stream.pipe(raw);
+}
+
 fastify.options('/api/v1/proxy', async (_request, reply) => {
  reply.header('access-control-allow-origin', '*').header('access-control-allow-methods', 'GET,HEAD,OPTIONS').header('access-control-allow-headers', 'range,content-type,accept').code(204).send();
 });
@@ -2364,30 +2470,44 @@ fastify.get('/api/v1/proxy', async (request, reply) => {
  if (url.includes('espn.com') || url.includes('skysports.com') || url.includes('dazn.com') || url.includes('paramountplus.com') || url.includes('peacocktv.com') || url.includes('sky.com') || url.includes('foxsports.com') || url.includes('beinsports.com') || url.includes('tnt.com') || url.includes('cbs.com') || url.includes('nbcsports.com')) {
  try {
  const sourceUrl = ref || '';
- const result = await SmartStreamResolver.resolveStream(url, sourceUrl);
- if (result.status >= 200 && result.status < 300) {
+ const result = await SmartStreamResolver.resolveStreamResponse(url, sourceUrl);
+ if (result.status < 200 || result.status >= 400) { result.stream.destroy(); throw new Error(`Smart resolver upstream ${result.status}`); }
  markStreamVerified(url);
  const contentType = String(result.headers['content-type'] || '');
  const finalUrl = result.finalUrl;
- const head = result.body.toString('utf8', 0, 16).replace(/^\uFEFF/, '');
- const isPlaylist = /mpegurl|m3u8/i.test(contentType) || /\.m3u8(\?|$)/i.test(url) || /\.m3u8(\?|$)/i.test(finalUrl) || head.startsWith('#EXTM3U');
- 
+ const isPlaylist = /mpegurl|m3u8/i.test(contentType) || /\.m3u8(\?|$)/i.test(url) || /\.m3u8(\?|$)/i.test(finalUrl);
+ const textLike = /^text\//i.test(contentType);
+
+ if (isPlaylist || textLike) {
+ // Playlists (tiny text, must be rewritten) and text/* responses are read
+ // fully; everything else streams through untouched.
+ const buffer = await readIncomingFully(result.stream);
+ const head = buffer.toString('utf8', 0, 16).replace(/^\uFEFF/, '');
  reply.header('access-control-allow-origin', '*').header('cache-control', 'no-cache');
- 
- if (isPlaylist) { 
- reply.header('content-type', 'application/vnd.apple.mpegurl'); 
- return reply.send(rewriteHlsPlaylist(result.body.toString('utf8'), finalUrl, ua, ref || finalUrl)); 
+ if (isPlaylist || head.startsWith('#EXTM3U')) {
+ reply.header('content-type', 'application/vnd.apple.mpegurl');
+ return reply.send(rewriteHlsPlaylist(buffer.toString('utf8'), finalUrl, ua, ref || finalUrl));
  }
- 
- for (const header of ['content-range', 'accept-ranges', 'etag', 'last-modified']) { 
- const value = result.headers[header]; 
- if (typeof value === 'string') reply.header(header, value); 
- }
- 
  reply.header('content-type', contentType || 'application/octet-stream');
  if (result.status === 206) reply.code(206);
- return reply.send(result.body);
+ return reply.send(buffer);
  }
+
+ // Segments/media: STREAM-THROUGH. Bytes are piped to the viewer as they
+ // arrive from upstream instead of buffering whole segments in RAM —
+ // first-byte latency tracks upstream TTFB, memory stays flat under load,
+ // and slow sources no longer stall the entire server.
+ const passthrough: Record<string, string> = {
+ 'access-control-allow-origin': '*',
+ 'access-control-expose-headers': 'content-length,content-range,accept-ranges',
+ 'cache-control': 'no-cache',
+ 'content-type': contentType || 'application/octet-stream'
+ };
+ for (const header of ['content-range', 'accept-ranges', 'etag', 'last-modified', 'content-length']) {
+ const value = result.headers[header];
+ if (typeof value === 'string') passthrough[header] = value;
+ }
+ return proxyStreamToRaw(reply, result.stream, result.status, passthrough);
  } catch (error) { console.log(`Smart resolver failed: ${error}`); }
  }
  
@@ -2493,15 +2613,119 @@ fastify.delete('/api/v1/stream-health', async () => {
 
 // 5c. STREAM POLICE ENDPOINTS — clients report failing links (taken down instantly);
 // diagnostics shows the quarantine + doctor log.
+// --- SOURCE HEALTH (Phase D2: client stall telemetry -> source ordering) ---
+// The frontend piggybacks per-source playback stats on /api/v1/stream-report
+// (stalls, gaps, errors, route switches). Chronically stalling sources get a
+// decaying fault score and are DEMOTED to the end of each match's server list
+// so healthy links are tried first — sources are never removed.
+const SRC_HEALTH_KEY = 'sh:src:health';
+const SRC_HEALTH_TTL_MS = Number(process.env.SRC_HEALTH_TTL_MS || 24 * 3600 * 1000);
+const SRC_HEALTH_DEMOTE_SCORE = Number(process.env.SRC_HEALTH_DEMOTE_SCORE || 4);
+const SRC_HEALTH_MAX = 4000;
+const srcHealthMem = new Map<string, { f: number; t: number }>();
+let srcHealthLoaded = false;
+
+function healthFaultScore(stats: unknown): number {
+ if (!stats || typeof stats !== 'object') return 0;
+ const s = stats as Record<string, unknown>;
+ const n = (key: string): number => { const value = Number(s[key]); return Number.isFinite(value) && value > 0 ? value : 0; };
+ const raw = n('stalls') + n('gaps') * 0.5 + n('nonFatal') * 0.25 + n('netFatal') * 2 + n('mediaFatal') * 2 + n('switches') * 0.5;
+ return Math.min(12, Math.round(raw * 100) / 100);
+}
+
+async function healthRecord(url: string, score: number): Promise<void> {
+ if (!url || score <= 0) return;
+ const now = Date.now();
+ const prev = srcHealthMem.get(url);
+ const carried = prev && now - prev.t < SRC_HEALTH_TTL_MS ? prev.f : 0;
+ const next = { f: Math.min(12, Math.round((carried + score) * 100) / 100), t: now };
+ srcHealthMem.set(url, next);
+ if (redisReady) {
+ try {
+ await redis.hset(SRC_HEALTH_KEY, url, JSON.stringify(next));
+ await redis.expire(SRC_HEALTH_KEY, 7 * 24 * 3600);
+ if (Math.random() < 0.05) {
+ const len = await redis.hlen(SRC_HEALTH_KEY);
+ if (len > SRC_HEALTH_MAX) {
+ const stale = await redis.hkeys(SRC_HEALTH_KEY);
+ for (const key of stale.slice(0, len - SRC_HEALTH_MAX)) await redis.hdel(SRC_HEALTH_KEY, key).catch(() => undefined);
+ }
+ }
+ } catch {}
+ }
+}
+
+async function healthLoadOnce(): Promise<void> {
+ if (srcHealthLoaded) return;
+ srcHealthLoaded = true;
+ if (!redisReady) return;
+ try {
+ const all = await redis.hgetall(SRC_HEALTH_KEY);
+ const now = Date.now();
+ for (const [url, value] of Object.entries(all || {})) {
+ try {
+ const parsed = JSON.parse(value) as { f?: number; t?: number };
+ if (parsed && typeof parsed.f === 'number' && typeof parsed.t === 'number' && now - parsed.t < SRC_HEALTH_TTL_MS) srcHealthMem.set(url, parsed);
+ } catch {}
+ }
+ } catch {}
+}
+
+async function healthScores(urls: string[]): Promise<Map<string, number>> {
+ await healthLoadOnce();
+ const now = Date.now();
+ const scores = new Map<string, number>();
+ const missing: string[] = [];
+ for (const url of urls) {
+ const entry = srcHealthMem.get(url);
+ if (entry) scores.set(url, entry.f * Math.max(0, 1 - (now - entry.t) / SRC_HEALTH_TTL_MS));
+ else missing.push(url);
+ }
+ if (missing.length && redisReady) {
+ try {
+ for (let i = 0; i < missing.length; i += 256) {
+ const batch = missing.slice(i, i + 256);
+ const values = await redis.hmget(SRC_HEALTH_KEY, ...batch);
+ batch.forEach((url, index) => {
+ const rawValue = values[index];
+ if (!rawValue) return;
+ try {
+ const parsed = JSON.parse(rawValue) as { f?: number; t?: number };
+ if (parsed && typeof parsed.f === 'number' && typeof parsed.t === 'number' && now - parsed.t < SRC_HEALTH_TTL_MS) {
+ srcHealthMem.set(url, parsed);
+ scores.set(url, parsed.f * Math.max(0, 1 - (now - parsed.t) / SRC_HEALTH_TTL_MS));
+ }
+ } catch {}
+ });
+ }
+ } catch {}
+ }
+ return scores;
+}
+
+// Demote chronically stalling sources to the END of the server list — healthy
+// order preserved, demoted relative order preserved, nothing removed.
+async function demoteUnhealthyStreams<T extends { streamManifestUrl?: string }>(streams: T[]): Promise<T[]> {
+ if (!streams || streams.length < 2) return streams;
+ const urls = [...new Set(streams.map((stream) => stream.streamManifestUrl).filter(Boolean))] as string[];
+ if (urls.length < 2) return streams;
+ const scores = await healthScores(urls);
+ const demoted = new Set(streams.filter((stream) => (scores.get(stream.streamManifestUrl || '') || 0) >= SRC_HEALTH_DEMOTE_SCORE));
+ if (!demoted.size || demoted.size === streams.length) return streams;
+ return [...streams.filter((stream) => !demoted.has(stream)), ...streams.filter((stream) => demoted.has(stream))];
+}
+
 fastify.post('/api/v1/stream-report', async (request, reply) => {
- const body = (request.body || {}) as { url?: string; referer?: string; ua?: string; title?: string };
+ const body = (request.body || {}) as { url?: string; referer?: string; ua?: string; title?: string; stats?: unknown };
  if (!body.url || !/^https?:\/\//i.test(body.url)) return reply.code(400).send({ status: 'error', message: 'Invalid or missing url' });
+ const faultScore = healthFaultScore(body.stats);
+ if (faultScore > 0) await healthRecord(body.url, faultScore);
  await policeLoad();
  await policeAdd(body.url, 'client-report', { referer: body.referer, ua: body.ua, title: body.title });
  doctorCounters.reported++;
  if (redisReady) {
   try {
-   await redis.lpush(DOCTOR_REPORTS_KEY, JSON.stringify({ url: body.url, referer: body.referer || '', ua: body.ua || '', title: body.title || '', at: Date.now() }));
+   await redis.lpush(DOCTOR_REPORTS_KEY, JSON.stringify({ url: body.url, referer: body.referer || '', ua: body.ua || '', title: body.title || '', stats: body.stats || null, faultScore, at: Date.now() }));
    await redis.ltrim(DOCTOR_REPORTS_KEY, 0, 199);
    await redis.expire(DOCTOR_REPORTS_KEY, 7 * 24 * 3600);
   } catch {}
@@ -2520,12 +2744,18 @@ fastify.get('/api/v1/diagnostics', async () => {
   uptimeSeconds: Math.round(process.uptime()),
   pool: { size: (await EpicPool.load()).length, max: EPIC_POOL_MAX },
   dead: { count: [...deadStreams.keys()].filter((u) => deadStreamState(u)).length, ttlSeconds: Math.round(DEAD_STREAM_TTL_MS / 1000) },
-  police: {
-   quarantined: policeQuarantine.size,
-   max: POLICE_MAX,
-   entries: [...policeQuarantine.values()].slice(0, 30).map((q) => ({ url: q.url, reason: q.reason, attempts: q.attempts, ageSeconds: Math.round((now - q.at) / 1000) }))
-  },
-  counters: doctorCounters,
+   police: {
+    quarantined: policeQuarantine.size,
+    max: POLICE_MAX,
+    entries: [...policeQuarantine.values()].slice(0, 30).map((q) => ({ url: q.url, reason: q.reason, attempts: q.attempts, ageSeconds: Math.round((now - q.at) / 1000) }))
+   },
+   health: {
+    tracked: srcHealthMem.size,
+    demoteThreshold: SRC_HEALTH_DEMOTE_SCORE,
+    ttlMs: SRC_HEALTH_TTL_MS,
+    worst: [...srcHealthMem.entries()].sort((a, b) => b[1].f - a[1].f).slice(0, 10).map(([url, state]) => ({ url: url.slice(0, 120), score: state.f, ageSeconds: Math.round((now - state.t) / 1000) }))
+   },
+   counters: doctorCounters,
   log: doctorLog
  };
 });
