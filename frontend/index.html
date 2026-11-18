@@ -2,8 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5">
 <meta name="theme-color" content="#0a0e1a">
+<meta name="color-scheme" content="dark">
+<meta name="format-detection" content="telephone=no">
 <meta name="description" content="StreamHunt — Watch live sports, football, NBA, NFL and 10,000+ TV channels free. No signup, no card, straight from your browser.">
 <title>StreamHunt | Live Sports, TV &amp; Music — Free</title>
 <!-- Open Graph: rich WhatsApp/Telegram/X share previews -->
@@ -13,16 +15,23 @@
 <meta property="og:title" content="StreamHunt — Live Sports & TV, Free">
 <meta property="og:description" content="Watch live matches, sports and 10,000+ TV channels free. No signup, no card.">
 <meta property="og:image" content="https://streamhunt.onrender.com/icons/icon-512.png">
+<meta property="og:image:alt" content="StreamHunt — live sports and TV streaming">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="StreamHunt — Live Sports & TV, Free">
 <meta name="twitter:description" content="Watch live matches, sports and 10,000+ TV channels free. No signup, no card.">
 <meta name="twitter:image" content="https://streamhunt.onrender.com/icons/icon-512.png">
+<meta name="twitter:image:alt" content="StreamHunt — live sports and TV streaming">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="StreamHunt">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="preload" as="image" href="/images/stadium.jpg" fetchpriority="high">
+<link rel="preconnect" href="https://czernik.org" crossorigin>
+<link rel="preconnect" href="https://budgetezy.org" crossorigin>
+<link rel="dns-prefetch" href="https://czernik.org">
+<link rel="dns-prefetch" href="https://budgetezy.org">
 <link rel="canonical" href="https://streamhunt.onrender.com/">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236d5cff'/%3E%3Cstop offset='1' stop-color='%2300c2ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M26 18l20 14-20 14z' fill='white'/%3E%3C/svg%3E">
 <script src="/vendor/hls.min.js"></script>
@@ -44,7 +53,7 @@
   --tabbar-h: 62px;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
   background: var(--bg);
   color: var(--text);
@@ -52,7 +61,7 @@ body {
   min-height: 100vh;
   overscroll-behavior-y: none;
 }
-img { display: block; }
+img { display: block; max-width: 100%; }
 button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; }
 ::selection { background: rgba(109,92,255,.4); }
 
@@ -469,6 +478,32 @@ main.view.active { display: block; }
 }
 .pip-btn:active { background: rgba(109,92,255,.7); }
 .pip-btn.active { background: rgba(109,92,255,.85); }
+/* Rewind / forward 10s — at the sides so the native timeline stays clear.
+   Hidden pre-play by the countdown overlay, which paints above them. */
+.seek-btn {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 5;
+  width: 46px; height: 46px; border-radius: 50%;
+  display: none; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  color: #fff; background: rgba(10,14,26,.58); backdrop-filter: blur(4px);
+  border: 1px solid rgba(255,255,255,.18);
+  opacity: .72; transition: opacity .15s, background .15s, transform .15s;
+}
+.modal.active .seek-btn { display: flex; }
+.seek-btn.back { left: 10px; }
+.seek-btn.fwd { right: 10px; }
+.seek-btn:hover, .seek-btn:focus-visible { opacity: 1; background: rgba(109,92,255,.62); }
+.seek-btn:active { transform: translateY(-50%) scale(.92); }
+.seek-btn svg { width: 19px; height: 19px; }
+.seek-btn .seek-label { font-size: 9px; font-weight: 800; letter-spacing: -.2px; line-height: 1; }
+.seek-flash {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(.9);
+  z-index: 7; pointer-events: none;
+  padding: 7px 14px; border-radius: 999px;
+  background: rgba(10,14,26,.8); border: 1px solid rgba(255,255,255,.18);
+  color: #fff; font-size: 13px; font-weight: 800; letter-spacing: .3px;
+  opacity: 0; transition: opacity .15s, transform .15s;
+}
+.seek-flash.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 .pip-ad {
   position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%);
   z-index: 9999; width: 320px; padding: 10px 10px 8px; border-radius: 14px;
@@ -807,6 +842,10 @@ main.view {
 .select:focus-visible, .chip:focus-visible, .sheet .icon-btn:focus-visible,
 .tab:focus-visible, .fab:focus-visible, .stream-pill:focus-visible,
 .quality-pill:focus-visible, .install-btn:focus-visible {
+  outline: 2px solid var(--accent-2);
+  outline-offset: 3px;
+}
+button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
   outline: 2px solid var(--accent-2);
   outline-offset: 3px;
 }
@@ -1190,6 +1229,9 @@ main.view {
   .feed-health { margin-inline: 16px; }
 }
 </style>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebSite","name":"StreamHunt","alternateName":"StreamHunt — Live Sports, TV & Music","url":"https://streamhunt.onrender.com/","description":"Watch live sports, matches, TV channels and music free — no signup, no card.","inLanguage":"en","publisher":{"@type":"Organization","name":"StreamHunt","logo":{"@type":"ImageObject","url":"https://streamhunt.onrender.com/icons/icon-512.png"}}}
+</script>
 </head>
 <body>
 
@@ -1208,7 +1250,7 @@ main.view {
     <span class="brand-text">StreamHunt</span><span class="beta">PRO</span>
   </div>
   <div class="spacer"></div>
-  <button class="icon-btn" id="searchToggle" aria-label="Toggle search">
+  <button class="icon-btn" id="searchToggle" aria-label="Toggle search" aria-expanded="false" aria-controls="searchbar">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
     <span>Search</span>
   </button>
@@ -1216,7 +1258,7 @@ main.view {
 
 <div class="searchbar" id="searchbar">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-  <input id="searchInput" type="search" placeholder="Search channels, music, sports…" autocomplete="off">
+  <input id="searchInput" type="search" placeholder="Search channels, music, sports…" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" aria-label="Search channels, music and sports">
 </div>
 
 <!-- HOME -->
@@ -1365,6 +1407,15 @@ main.view {
   <div class="sheet" role="dialog" aria-label="Player">
     <div class="player-wrap" id="playerWrap">
       <video id="mainVideo" controls playsinline></video>
+      <button type="button" class="seek-btn back" id="seekBack" aria-label="Rewind 10 seconds" title="Rewind 10 seconds">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11 6v12L3 12zM21 6v12l-8-6z"/></svg>
+        <span class="seek-label">10s</span>
+      </button>
+      <button type="button" class="seek-btn fwd" id="seekFwd" aria-label="Forward 10 seconds" title="Forward 10 seconds">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 6v12l8-6zM3 6v12l8-6z"/></svg>
+        <span class="seek-label">10s</span>
+      </button>
+      <div class="seek-flash" id="seekFlash" aria-hidden="true"></div>
       <button class="pip-btn" id="pipBtn" aria-label="Picture in picture">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor" stroke="none"/></svg>
       </button>
@@ -1404,7 +1455,7 @@ main.view {
   </div>
 </div>
 
-<div id="toastContainer"></div>
+<div id="toastContainer" role="status" aria-live="polite" aria-atomic="false"></div>
 
 <!-- PIP AD OVERLAY — shows for ~2s when the PiP ad cycle fires -->
 <div class="pip-ad" id="pipAdOverlay" hidden>
@@ -1489,18 +1540,21 @@ const installBanner = document.getElementById('installBanner');
 const installHint = document.getElementById('installHint');
 const isStandalone = () => (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true);
 
+let installHideTimer = null;
 function showInstallBanner() {
   if (!installBanner || isStandalone()) return;
   let dismissed = false;
   try { dismissed = sessionStorage.getItem('sh_install_dismissed') === '1'; } catch (e) {}
   if (dismissed) return;
+  if (installHideTimer) { clearTimeout(installHideTimer); installHideTimer = null; }
   installBanner.hidden = false;
   requestAnimationFrame(() => installBanner.classList.add('show'));
 }
 function hideInstallBanner() {
   if (!installBanner) return;
   installBanner.classList.remove('show');
-  setTimeout(() => { installBanner.hidden = true; }, 400);
+  if (installHideTimer) clearTimeout(installHideTimer);
+  installHideTimer = setTimeout(() => { installBanner.hidden = true; installHideTimer = null; }, 400);
 }
 
 window.addEventListener('beforeinstallprompt', (e) => {
@@ -2065,12 +2119,33 @@ function teamBits(team, stateValue) {
 }
 
 // ---------- VIEW / TABS ----------
+const VIEW_TITLES = {
+  home: 'StreamHunt | Live Sports, TV & Music — Free',
+  sports: 'Live Sports & Fixtures | StreamHunt',
+  tv: 'Live TV Channels | StreamHunt',
+  music: 'Live Music Channels | StreamHunt'
+};
 function setView(view) {
+  if (!VIEW_TITLES[view]) view = 'home';
   state.view = view;
-  document.querySelectorAll('main.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
-  document.querySelectorAll('.tabbar .tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
+  document.querySelectorAll('main.view').forEach((v) => {
+    const active = v.id === `view-${view}`;
+    v.classList.toggle('active', active);
+    if (active) v.removeAttribute('aria-hidden');
+    else v.setAttribute('aria-hidden', 'true');
+  });
+  document.querySelectorAll('.tabbar .tab').forEach((t) => {
+    const active = t.dataset.view === view;
+    t.classList.toggle('active', active);
+    if (active) t.setAttribute('aria-current', 'page');
+    else t.removeAttribute('aria-current');
+  });
+  document.title = VIEW_TITLES[view];
   history.replaceState(null, '', `#${view}`);
   window.scrollTo({ top: 0 });
+  // The inline sports ad is created while the grid is still hidden, so its
+  // first mount is skipped by the viewport gate. Mount it again once visible.
+  if (view === 'sports') requestAnimationFrame(() => remountBannerAd('matchAdBanner'));
 }
 
 document.querySelectorAll('.tabbar .tab').forEach((tab) => {
@@ -2272,33 +2347,50 @@ function renderSports() {
   const epicList = SPORTS.filter(isEpic);
   const channels = SPORTS.filter((i) => !isEpic(i));
 
+  // Rescue a filled inline ad before the grid is rebuilt below, then re-attach
+  // the SAME host/iframe. Rebuilding without this would silently re-request the
+  // creative on every 90s feed refresh — an artificial impression refresh.
+  const existingAdHost = document.getElementById('matchAdBanner');
+
   const groups = groupByLeague(state.matches);
   const competitionCount = new Set(state.matches.map((m) => m.league || 'Other')).size;
   el.matchStatus.textContent = state.matches.length
     ? `${state.matches.length} fixture(s) across ${competitionCount} competition${competitionCount > 1 ? 's' : ''}`
     : state.feedStatus.sports === 'error' ? 'Live fixtures are temporarily unavailable.' : 'Loading fixtures…';
-  el.matchGrid.innerHTML = state.matches.length
-    ? groups.map((g) => `
-        <div class="league-section">
-          <div class="league-head">
-            <span class="league-name">${escapeHtml(g.league)}</span>
-            <span class="count">${g.matches.length}</span>
+  // Rebuild the fixture grid only when the data actually changed. A 90s
+  // background refresh used to re-create the inline ad creative each cycle
+  // (an artificial impression refresh) and reset the list scroll.
+  const matchSig = JSON.stringify([
+    state.feedStatus.sports,
+    state.matches.map((m) => [m.id, m.state, m.status || '', (m.streams || []).length,
+      (m.homeTeam && m.homeTeam.score) || '', (m.awayTeam && m.awayTeam.score) || ''])
+  ]);
+  if (matchSig !== renderSports._matchSig) {
+    renderSports._matchSig = matchSig;
+    el.matchGrid.innerHTML = state.matches.length
+      ? groups.map((g) => `
+          <div class="league-section">
+            <div class="league-head">
+              <span class="league-name">${escapeHtml(g.league)}</span>
+              <span class="count">${g.matches.length}</span>
+            </div>
           </div>
-        </div>
-        ${g.matches.map(matchCard).join('')}`).join('')
-    : state.feedStatus.sports === 'error'
-      ? emptyState('Could not load fixtures', 'Your internet may be connected; the live fixtures service did not respond. Try refreshing in a moment.')
-      : emptyState('No fixtures found', 'Try changing the filter or come back a bit later.');
+          ${g.matches.map(matchCard).join('')}`).join('')
+      : state.feedStatus.sports === 'error'
+        ? emptyState('Could not load fixtures', 'Your internet may be connected; the live fixtures service did not respond. Try refreshing in a moment.')
+        : emptyState('No fixtures found', 'Try changing the filter or come back a bit later.');
 
-  // Inline ad slot: after the 4th fixture card, only when genuinely visible.
-  if (state.matches.length > 5) {
-    const adWrap = document.createElement('div');
-    adWrap.className = 'ad-inline';
-    adWrap.innerHTML = '<div id="matchAdBanner"></div>';
-    const cards = el.matchGrid.querySelectorAll('.match-card');
-    if (cards[4]) {
-      el.matchGrid.insertBefore(adWrap, cards[4]);
-      remountBannerAd('matchAdBanner');
+    // Inline ad slot: after the 4th fixture card, only when genuinely visible.
+    if (state.matches.length > 5) {
+      const adWrap = document.createElement('div');
+      adWrap.className = 'ad-inline';
+      if (existingAdHost) adWrap.appendChild(existingAdHost);
+      else adWrap.innerHTML = '<div id="matchAdBanner"></div>';
+      const cards = el.matchGrid.querySelectorAll('.match-card');
+      if (cards[4]) {
+        el.matchGrid.insertBefore(adWrap, cards[4]);
+        remountBannerAd('matchAdBanner');
+      }
     }
   }
 
@@ -2350,11 +2442,19 @@ function renderMusic() {
 }
 
 function renderAll() {
+  // Rails are rebuilt from scratch on every refresh; remember horizontal
+  // scroll so a background update doesn't yank the user back to card #1.
+  const railScroll = new Map();
+  document.querySelectorAll('.rail-body[id]').forEach((node) => railScroll.set(node.id, node.scrollLeft));
   renderFeedHealth();
   renderHome();
   renderSports();
   renderTv();
   renderMusic();
+  railScroll.forEach((left, id) => {
+    const node = document.getElementById(id);
+    if (node && left) node.scrollLeft = left;
+  });
 }
 
 // ---------- MATCHES ----------
@@ -2526,6 +2626,55 @@ function playbackAttempts(item) {
   }
   return attempts;
 }
+
+// ---------- SEEK (rewind / forward 10s) ----------
+// Side buttons in the player plus ←/→ while watching. Live feeds clamp to
+// their DVR/seekable window; if the provider exposes no rewind buffer we say
+// so instead of silently jumping to the wrong place.
+let seekFlashTimer = null;
+function showSeekFlash(text) {
+  const flash = document.getElementById('seekFlash');
+  if (!flash) return;
+  flash.textContent = text;
+  flash.classList.add('show');
+  if (seekFlashTimer) clearTimeout(seekFlashTimer);
+  seekFlashTimer = setTimeout(() => { flash.classList.remove('show'); seekFlashTimer = null; }, 650);
+}
+
+function seekBy(delta) {
+  const video = el.video;
+  if (!video) return;
+  if (!video.readyState) { showToast('Stream is still loading…'); return; }
+  const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+  let target;
+  let seekWindow = Infinity;
+  if (video.seekable && video.seekable.length) {
+    const start = video.seekable.start(0);
+    const end = video.seekable.end(video.seekable.length - 1);
+    seekWindow = end - start;
+    target = clamp(video.currentTime + delta, start, Math.max(start, end - 0.25));
+  } else if (Number.isFinite(video.duration) && video.duration > 0) {
+    seekWindow = video.duration;
+    target = clamp(video.currentTime + delta, 0, Math.max(0, video.duration - 0.25));
+  } else {
+    target = Math.max(video.currentTime + delta, 0);
+  }
+  if (delta < 0 && seekWindow < 1) {
+    showToast('This live stream has no rewind buffer', 'info');
+    return;
+  }
+  try { video.currentTime = target; } catch (e) {
+    showToast('This stream cannot be rewound', 'info');
+    return;
+  }
+  video.play().catch(() => {});
+  showSeekFlash(delta < 0 ? `−${Math.abs(delta)}s` : `+${delta}s`);
+}
+
+const seekBack = document.getElementById('seekBack');
+const seekFwd = document.getElementById('seekFwd');
+if (seekBack) seekBack.addEventListener('click', () => seekBy(-10));
+if (seekFwd) seekFwd.addEventListener('click', () => seekBy(10));
 
 function clearStreamTimer() {
   if (state.streamTimer) { clearTimeout(state.streamTimer); state.streamTimer = null; }
@@ -2920,15 +3069,25 @@ if (skipBtn) {
   });
 }
 
+let lastFocusedElement = null;
+function activateModal() {
+  lastFocusedElement = document.activeElement;
+  el.modal.classList.add('active');
+  el.modal.setAttribute('aria-hidden', 'false');
+  document.body.style.overflow = 'hidden';
+  // Move focus into the dialog so keyboard/screen-reader users land on a
+  // control instead of the page behind the overlay.
+  const closeBtn = document.getElementById('closeModal');
+  if (closeBtn) setTimeout(() => closeBtn.focus({ preventScroll: true }), 80);
+}
+
 function openPlayer(item) {
   if (!item || !item.streamManifestUrl) { showToast('No playable stream found.', 'error'); return; }
   state.queue = [item];
   state.queueIndex = 0;
   state.queueMeta = null;
   state.cycleCount = 0;
-  el.modal.classList.add('active');
-  el.modal.setAttribute('aria-hidden', 'false');
-  document.body.style.overflow = 'hidden';
+  activateModal();
   remountBannerAd('playerSheetAd');
   updateTvMode();
   startCountdown(4);
@@ -3006,15 +3165,14 @@ function openMatch(match) {
     league: [match.league, match.state === 'pre' ? kickoff : match.status].filter(Boolean).join(' • '),
     eventId: match.id
   };
-  el.modal.classList.add('active');
-  el.modal.setAttribute('aria-hidden', 'false');
-  document.body.style.overflow = 'hidden';
+  activateModal();
   remountBannerAd('playerSheetAd');
   updateTvMode();
   startCountdown(4);
 }
 
 function closeModal() {
+  const wasActive = el.modal.classList.contains('active');
   el.modal.classList.remove('active');
   el.modal.setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
@@ -3034,6 +3192,12 @@ function closeModal() {
   const fsAd = document.getElementById('playerFsAd');
   if (fsAd) fsAd.innerHTML = '';
   remountBannerAd('bottomAdBanner');
+  // Return focus to whatever opened the player (match card / channel card)
+  // so keyboard users are not dumped back at the top of the document.
+  if (wasActive && lastFocusedElement && typeof lastFocusedElement.focus === 'function') {
+    try { lastFocusedElement.focus({ preventScroll: true }); } catch (e) { /* detached */ }
+  }
+  lastFocusedElement = null;
 }
 
 // ---------- AUTO-RETRY WATCHDOG (force-retry button) ----------
@@ -3105,7 +3269,20 @@ document.getElementById('forceRetry').addEventListener('click', () => {
   playQueueItem();
 });
 el.modal.addEventListener('click', (e) => { if (e.target === el.modal) closeModal(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (el.modal.classList.contains('active')) { closeModal(); return; }
+  if (state.searchOpen) setSearchOpen(false);
+});
+// ←/→ seek while the player is open (same 10s step as the side buttons).
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  if (!el.modal.classList.contains('active')) return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  e.preventDefault();
+  seekBy(e.key === 'ArrowLeft' ? -10 : 10);
+});
 el.modalStreams.addEventListener('click', (e) => {
   const pill = e.target.closest('.stream-pill');
   if (!pill) return;
@@ -3123,12 +3300,19 @@ el.qualityPills.addEventListener('click', (e) => {
     : `Quality forced: ${mode === 'high' ? 'HD (highest)' : mode}`);
 });
 
-document.getElementById('searchToggle').addEventListener('click', () => {
-  state.searchOpen = !state.searchOpen;
+function setSearchOpen(open) {
+  state.searchOpen = Boolean(open);
   el.searchbar.classList.toggle('show', state.searchOpen);
-  if (state.searchOpen) el.searchInput.focus();
-  else { el.searchInput.value = ''; state.query = ''; renderAll(); }
-});
+  const toggle = document.getElementById('searchToggle');
+  if (toggle) toggle.setAttribute('aria-expanded', state.searchOpen ? 'true' : 'false');
+  if (state.searchOpen) {
+    el.searchInput.focus();
+  } else {
+    el.searchInput.value = '';
+    if (state.query) { state.query = ''; renderAll(); }
+  }
+}
+document.getElementById('searchToggle').addEventListener('click', () => setSearchOpen(!state.searchOpen));
 el.searchInput.addEventListener('input', (e) => {
   state.query = e.target.value;
   renderAll();
@@ -3261,7 +3445,10 @@ document.body.addEventListener('click', (e) => {
   initRectAds();
   watchNetworkChanges();
 
-  setInterval(() => { loadMatches().then(renderAll); }, 90000);
+  setInterval(() => {
+    if (document.hidden) return;
+    loadMatches().then(renderAll);
+  }, 90000);
 
   // Automatic refresh on return: whenever the user comes back to the app
   // (phone was backgrounded/slept), silently pull fresh links + matches so
@@ -3277,6 +3464,8 @@ document.body.addEventListener('click', (e) => {
   // quietly re-pull the feed so new working links appear without a manual refresh.
   let lastEpicCount = (state.empire.SPORTS || []).filter((i) => /empire-epic/i.test(i.id) || /decrypt/i.test(i.description || '')).length;
   setInterval(async () => {
+    // Don't touch the UI in the background or under the player overlay.
+    if (document.hidden || el.modal.classList.contains('active')) return;
     const data = await loadEmpire();
     if (!data || !data.length) return;
     const epicNow = (state.empire.SPORTS || []).filter((i) => /empire-epic/i.test(i.id) || /decrypt/i.test(i.description || '')).length;
