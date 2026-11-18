@@ -1,0 +1,55 @@
+name: Publish deploy branch
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deploy-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install deps
+        run: npm ci --no-audit --no-fund
+
+      - name: Build (tsc + frontend)
+        run: npm run build
+
+      - name: Stage deploy tree
+        run: |
+          rm -rf /tmp/deploytree && mkdir -p /tmp/deploytree
+          cp -r dist /tmp/deploytree/dist
+          cp package.json package-lock.json /tmp/deploytree/
+          cp -r deploy /tmp/deploytree/deploy
+          # Deploy-branch package.json: no build step (tsc already ran), prod start command
+          node -e "
+            const fs = require('fs');
+            const p = JSON.parse(fs.readFileSync('/tmp/deploytree/package.json', 'utf8'));
+            p.scripts = { start: 'node dist/backend/server.js' };
+            p.engines = { node: '22.x' };
+            delete p.devDependencies;
+            fs.writeFileSync('/tmp/deploytree/package.json', JSON.stringify(p, null, 2));
+          "
+
+      - name: Push deploy branch
+        run: |
+          git config user.name "streamhunt-deploy-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout --orphan publish-tmp
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -r /tmp/deploytree/. .
+          git add -A
+          git commit -m "prebuilt dist from $(git rev-parse --short ${GITHUB_SHA:-master})"
+          git push -f origin HEAD:deploy
