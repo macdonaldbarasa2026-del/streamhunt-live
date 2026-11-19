@@ -11,7 +11,7 @@
 // Everything the origin serves that is not a cached read (player proxy,
 // probe, ad-metric, ...) passes straight through to Render unchanged.
 
-const ORIGIN = 'https://streamhunt.onrender.com';
+const ORIGIN = 'https://streamhuntapp.onrender.com';
 const EDGE_TTL = 600; // seconds a KV entry may serve before a read triggers refresh
 
 // Warmed by cron so first-time visitors hit cached data immediately.

@@ -8,7 +8,7 @@ compatibility_date = "2026-11-01"
 crons = ["*/5 * * * *"]
 
 [vars]
-RENDER_INGEST_URL = "https://streamhunt.onrender.com/api/v1/epic/ingest"
+RENDER_INGEST_URL = "https://streamhuntapp.onrender.com/api/v1/epic/ingest"
 MAX_CATEGORIES = "6"
 MAX_MATCHES = "8"
 MAX_EMBEDS = "15"
