@@ -699,31 +699,38 @@ body.tv-mode .fs-ad { display: flex; justify-content: center; }
 .install-banner.show { transform: translateY(0); opacity: 1; pointer-events: auto; }
 .install-banner[hidden] { display: none; }
 
-/* APPS DOWNLOAD BANNER (home view bottom) */
-.dl-banner {
+/* Telegram follow link (home view bottom) */
+.follow-banner {
   display: flex; align-items: center; gap: 12px;
   margin: 0 16px 8px; padding: 14px;
   text-decoration: none; color: inherit;
   background: linear-gradient(135deg, #141a33, var(--surface));
-  border: 1px solid rgba(109,92,255,.55); border-radius: var(--radius);
-  box-shadow: 0 10px 40px rgba(0,0,0,.55);
+  border: 1px solid rgba(42,171,238,.32); border-radius: var(--radius);
+  box-shadow: 0 8px 28px rgba(0,0,0,.4), 0 0 12px rgba(42,171,238,.10);
+  animation: telegramGlow 4s ease-in-out infinite;
   transition: transform .15s ease, box-shadow .15s ease;
 }
-.dl-banner:active { transform: scale(.98); }
-.dl-icon {
+.follow-banner:hover { box-shadow: 0 8px 28px rgba(0,0,0,.4), 0 0 17px rgba(42,171,238,.2); }
+.follow-banner:active { transform: scale(.99); }
+@keyframes telegramGlow {
+  0%, 100% { box-shadow: 0 8px 28px rgba(0,0,0,.4), 0 0 10px rgba(42,171,238,.08); }
+  50% { box-shadow: 0 8px 28px rgba(0,0,0,.4), 0 0 17px rgba(42,171,238,.20); }
+}
+@media (prefers-reduced-motion: reduce) { .follow-banner { animation: none; } }
+.follow-icon {
   flex: none; display: flex; align-items: center; justify-content: center;
   width: 46px; height: 46px; border-radius: 14px; color: #fff;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  box-shadow: 0 0 16px rgba(109,92,255,.5);
+  background: #229ed9;
+  box-shadow: 0 0 12px rgba(42,171,238,.25);
 }
-.dl-icon svg { width: 24px; height: 24px; }
-.dl-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.dl-text b { font-size: 15px; }
-.dl-text small { font-size: 12px; color: var(--text-dim, #8b93b8); }
-.dl-btn {
+.follow-icon svg { width: 25px; height: 25px; }
+.follow-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.follow-text b { font-size: 15px; }
+.follow-text small { font-size: 12px; color: var(--text-dim, #8b93b8); }
+.follow-btn {
   flex: none; padding: 9px 14px; border-radius: 12px;
   font-size: 13px; font-weight: 700; color: #fff;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  background: rgba(34,158,217,.9);
 }
 .install-icon {
   flex: none; display: flex; align-items: center; justify-content: center;
@@ -1308,15 +1315,15 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
     <div class="rail-body" id="musicRail"></div>
   </section>
 
-  <a class="dl-banner" href="https://streamhunt-distribution.pages.dev/download" target="_blank" rel="noopener" aria-label="Download StreamHunt apps for Android, PC and TV">
-    <span class="dl-icon" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 19h16"/></svg>
+  <a class="follow-banner" href="https://t.me/+tif4g2yYhP0yZDg0" target="_blank" rel="noopener noreferrer" aria-label="Follow StreamHunt on Telegram">
+    <span class="follow-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M21.5 3.2 2.9 10.4c-.8.3-.8 1.4.1 1.7l4.8 1.5 1.8 5.3c.2.7 1.1.9 1.6.3l2.7-3.4 4.9 3.6c.6.4 1.5.1 1.7-.7L22.6 4c.2-.6-.5-1.1-1.1-.8ZM9.2 13.2l8.9-6.1-7.2 7.3-.3 3-1.4-4.2Z"/></svg>
     </span>
-    <span class="dl-text">
-      <b>Get StreamHunt apps</b>
-      <small>Android APK · PC · Smart TV — faster &amp; lighter</small>
+    <span class="follow-text">
+      <b>Follow us on Telegram</b>
+      <small>Join the channel for StreamHunt updates</small>
     </span>
-    <span class="dl-btn" aria-hidden="true">Download</span>
+    <span class="follow-btn" aria-hidden="true">Follow us</span>
   </a>
 </main>
 
