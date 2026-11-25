@@ -480,8 +480,7 @@ main.view.active { display: block; }
 }
 .pip-btn:active { background: rgba(109,92,255,.7); }
 .pip-btn.active { background: rgba(109,92,255,.85); }
-/* Rewind / forward 10s — at the sides so the native timeline stays clear.
-   Hidden pre-play by the countdown overlay, which paints above them. */
+/* Rewind / forward 10s — at the sides so the native timeline stays clear. */
 .seek-btn {
   position: absolute; top: 50%; transform: translateY(-50%); z-index: 5;
   width: 46px; height: 46px; border-radius: 50%;
@@ -508,14 +507,12 @@ main.view.active { display: block; }
 .seek-flash.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 .pip-ad {
   position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%);
-  z-index: 9999; width: 320px; padding: 10px 10px 8px; border-radius: 14px;
-  background: rgba(10,14,26,.94); box-shadow: 0 8px 30px rgba(0,0,0,.45);
+  z-index: 9999; width: min(320px, calc(100vw - 20px)); padding: 10px 10px 8px; border-radius: 14px;
+  background: rgba(10,14,26,.94); box-shadow: 0 8px 30px rgba(0,0,0,.45); pointer-events: none;
 }
-.pip-ad-head {
-  display: flex; justify-content: space-between; margin-bottom: 6px;
-  font-size: 11px; color: #9aa4b8; text-transform: uppercase; letter-spacing: .08em;
-}
-.pip-ad-slot { width: 320px; height: 50px; overflow: hidden; }
+.pip-ad-head { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 11px; color: #9aa4b8; text-transform: uppercase; letter-spacing: .08em; }
+.pip-ad-slot { width: 320px; max-width: 100%; height: 50px; overflow: hidden; }
+.pip-ad-slot iframe { pointer-events: auto; }
 .fs-ad {
   display: none; position: absolute; left: 50%; transform: translateX(-50%);
   bottom: 72px; z-index: 9; width: 320px; height: 50px; overflow: hidden;
@@ -553,24 +550,13 @@ body.tv-mode .fs-ad { display: flex; justify-content: center; }
   text-align: center; padding: 16px;
 }
 .countdown.show { display: flex; }
-.countdown .c-title {
-  font-size: 15px; font-weight: 800; max-width: 90%;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
+.countdown .c-title { font-size: 15px; font-weight: 800; max-width: 90%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .countdown .c-label { font-size: 12px; color: var(--text-dim); }
-.countdown .c-num {
-  font-size: 58px; font-weight: 800; line-height: 1;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  -webkit-background-clip: text; background-clip: text; color: transparent;
-}
+.countdown .c-num { font-size: 58px; font-weight: 800; line-height: 1; background: linear-gradient(135deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .countdown .ad-slot { display: flex; justify-content: center; margin: 6px 0 0; }
-.countdown .c-skip {
-  margin-top: 6px; padding: 10px 22px; border-radius: 12px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: #fff; font-size: 14px; font-weight: 800; letter-spacing: .3px;
-  box-shadow: 0 8px 22px rgba(109,92,255,.4);
-}
+.countdown .c-skip { margin-top: 6px; padding: 10px 22px; border-radius: 12px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; font-size: 14px; font-weight: 800; letter-spacing: .3px; box-shadow: 0 8px 22px rgba(109,92,255,.4); }
 .countdown .c-skip:active { transform: scale(.94); }
+
 .sheet-info { padding: 14px 16px; display: flex; align-items: center; gap: 10px; }
 .sheet-info .meta { flex: 1; min-width: 0; }
 .sheet-info .meta b { display: block; font-size: 15px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -675,10 +661,10 @@ body.tv-mode .fs-ad { display: flex; justify-content: center; }
   position: fixed; left: 0; right: 0;
   bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
   z-index: 55;
-  display: flex; justify-content: center;  margin: 16px 0;
-  pointer-events: none;
+  display: flex; justify-content: center; height: 50px; overflow: hidden;
+  margin: 0; pointer-events: none;
 }
-.ad-banner iframe, .ad-banner a, .ad-banner img { pointer-events: auto; }
+.ad-banner iframe, .ad-banner a, .ad-banner img { pointer-events: auto; max-width: 100%; }
 
 /* In-feed 300x250 rectangle: sits between content sections (never overlays or
    blocks anything), reserves its space to avoid layout jumps when filled. */
@@ -1430,7 +1416,7 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
         <div class="c-label">Preparing your stream — starts in</div>
         <div class="c-num" id="countdownNum">4</div>
         <div class="ad-slot" id="countdownAd"></div>
-        <button class="c-skip" id="countdownSkip">▶ Watch now</button>
+        <button class="c-skip" id="countdownSkip" type="button">▶ Watch now</button>
       </div>
       <!-- Overlay ad: only rendered while widescreen/fullscreen is active -->
       <div class="fs-ad" id="playerFsAd"></div>
@@ -1459,7 +1445,6 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
 
 <div id="toastContainer" role="status" aria-live="polite" aria-atomic="false"></div>
 
-<!-- PIP AD OVERLAY — shows for ~2s when the PiP ad cycle fires -->
 <div class="pip-ad" id="pipAdOverlay" hidden>
   <div class="pip-ad-head"><span>Ad</span><span>StreamHunt</span></div>
   <div class="pip-ad-slot" id="pipAdSlot"></div>
@@ -1900,7 +1885,6 @@ if (pipBtn) {
       pipBtn.classList.toggle('active', inPip());
       // PiP window closed while the player sheet is hidden -> the user is done
       // watching; tear the stream down so nothing keeps consuming data.
-      // During the PiP ad cycle the exit is OURS, not the user's — never reset.
       if (!inPip() && !el.modal.classList.contains('active') && !pipAdActive) resetVideo();
     };
     el.video.addEventListener('enterpictureinpicture', () => { syncPip(); startPipAdCycle(); });
@@ -1915,17 +1899,13 @@ function pipActive() {
   return document.pictureInPictureElement === video || video.webkitPresentationMode === 'picture-in-picture';
 }
 
-// ---------- PIP AD CYCLE ----------
-// Classic video PiP renders ONLY video pixels — no DOM overlay can ever appear
-// inside the floating window. Monetization trick: while the stream floats, every
-// 60s we exit PiP for a 2-second in-app ad overlay, then re-open the floating
-// window. Playback never stops; the ad earns a genuine viewable impression.
+// Preserve the original PiP ad feature while keeping ad interactions inside
+// the ad frame. The stream continues playing while PiP briefly returns to the
+// page so the existing banner placement can be seen.
 const PIP_AD_EVERY_MS = 60 * 1000;
 const PIP_AD_SHOW_MS = 2 * 1000;
 let pipAdTimer = null;
 let pipAdActive = false;
-let pipAdRestore = false;
-
 function pipExit() {
   if (document.pictureInPictureElement) return document.exitPictureInPicture().catch(() => {});
   if (el.video && el.video.webkitSetPresentationMode) el.video.webkitSetPresentationMode('inline');
@@ -1934,16 +1914,12 @@ function pipExit() {
 function pipEnter() {
   if (el.video && document.pictureInPictureEnabled && typeof el.video.requestPictureInPicture === 'function') {
     return el.video.requestPictureInPicture().catch(() => {
-      // Re-entering needs a fresh user gesture — arm the next tap to restore.
-      pipAdRestore = true;
-      showToast('Tap anywhere to bring back picture-in-picture');
+      showToast('Tap the PiP button to return to picture-in-picture');
     });
   }
   if (el.video && el.video.webkitSetPresentationMode) { el.video.webkitSetPresentationMode('picture-in-picture'); return Promise.resolve(); }
-  pipAdRestore = true;
   return Promise.resolve();
 }
-
 function showPipAd() {
   const overlay = document.getElementById('pipAdOverlay');
   if (!overlay) return;
@@ -1958,35 +1934,27 @@ function hidePipAd() {
   if (host) host.innerHTML = '';
   pipAdActive = false;
 }
-
 function startPipAdCycle() {
   stopPipAdCycle();
   pipAdTimer = setInterval(() => {
     if (document.hidden || pipAdActive || !pipActive()) return;
+    pipAdActive = true;
     pipExit().then(() => {
       showPipAd();
       setTimeout(() => { hidePipAd(); pipEnter(); }, PIP_AD_SHOW_MS);
-    });
+    }).catch(() => { pipAdActive = false; });
   }, PIP_AD_EVERY_MS);
 }
 function stopPipAdCycle() {
   if (pipAdTimer) { clearInterval(pipAdTimer); pipAdTimer = null; }
   if (pipAdActive) hidePipAd();
 }
-
-// Tap anywhere restores the floating window after a gesture-gated re-entry.
-document.addEventListener('click', () => {
-  if (!pipAdRestore) return;
-  pipAdRestore = false;
-  if (pipActive()) return;
-  pipEnter();
-}, true);
-
-// Tapping the ad itself skips the rest of the 2s and returns to PiP instantly.
 const pipAdOverlay = document.getElementById('pipAdOverlay');
-if (pipAdOverlay) {
-  pipAdOverlay.addEventListener('click', () => { hidePipAd(); pipEnter(); });
-}
+if (pipAdOverlay) pipAdOverlay.addEventListener('click', (event) => {
+  if (event.target.closest('iframe')) return;
+  hidePipAd();
+  pipEnter();
+});
 
 // ---------- HELPERS ----------
 function escapeHtml(value) {
@@ -2605,23 +2573,20 @@ function playbackAttempts(item) {
   const src = item.streamManifestUrl || '';
   const isHls = /\.m3u8(\?|$)|mpegurl/i.test(src);
   const attempts = [];
-  // On an HTTPS page a raw http:// stream is mixed content: Chrome blocks it,
-  // so those attempts must go through the server proxy. HTTPS sources however
-  // play direct first — the browser pulls segments straight from the source,
-  // keeping video bytes off the server (which also relays everyone else).
-  // If the source needs referer/UA tricks or blocks CORS, we fail over to the
-  // proxied attempts below, exactly as before.
+  // Prefer the host proxy so sources that need browser-incompatible headers
+  // work consistently. The backend streams media bytes through as they arrive;
+  // it does not wait to download a complete video before serving it. Keep a
+  // direct attempt as fallback for sources the host cannot reach.
   const securePage = location.protocol === 'https:';
   const rawInsecure = /^http:\/\//i.test(src);
   const canDirect = !rawInsecure || !securePage;
   if (isHls) {
-    if (canDirect) attempts.push({ src, hls: true });
     attempts.push({ src: `${proxyStreamUrl(src, item)}&_r=${++state.playNonce}`, hls: true });
     if (item.referer || item.userAgent) attempts.push({ src: `${proxyStreamUrl(src)}&_r=${++state.playNonce}`, hls: true });
-    if (!canDirect) attempts.push({ src: proxyStreamUrl(src), hls: true });
+    if (canDirect) attempts.push({ src, hls: true });
   } else if (canDirect) {
-    attempts.push({ src, hls: false });
     attempts.push({ src: `${proxyStreamUrl(src, item)}&_r=${++state.playNonce}`, hls: false });
+    attempts.push({ src, hls: false });
   } else {
     attempts.push({ src: `${proxyStreamUrl(src, item)}&_r=${++state.playNonce}`, hls: false });
     attempts.push({ src: `${proxyStreamUrl(src)}&_r=${++state.playNonce}`, hls: false });
@@ -3028,19 +2993,17 @@ async function handleStreamFailure() {
   showToast('All sources failed. Tap ⟳ to force a fresh scan.', 'error');
 }
 
-// ---------- COUNTDOWN & AD MONETIZATION ----------
+// ---------- COUNTDOWN & PLAYBACK ----------
 function stopCountdown() {
   if (state.countdownTimer) { clearInterval(state.countdownTimer); state.countdownTimer = null; }
   const overlay = document.getElementById('countdownOverlay');
-  if (overlay) overlay.classList.remove('show');
+  if (overlay) { overlay.classList.remove('show'); overlay.setAttribute('aria-hidden', 'true'); }
   const cAd = document.getElementById('countdownAd');
   if (cAd) cAd.innerHTML = '';
 }
-
 function beginPlayback() {
   playQueueItem();
 }
-
 function startCountdown(seconds = 4) {
   stopCountdown();
   const overlay = document.getElementById('countdownOverlay');
@@ -3051,8 +3014,6 @@ function startCountdown(seconds = 4) {
   num.textContent = String(seconds);
   overlay.classList.add('show');
   overlay.setAttribute('aria-hidden', 'false');
-  // Ad mounts on the very first frame of the countdown — the user sees it
-  // instantly, on every screen size, every time they tap Watch.
   remountBannerAd('countdownAd');
   el.spinner.style.display = 'none';
   let remaining = seconds;
@@ -3062,14 +3023,8 @@ function startCountdown(seconds = 4) {
     num.textContent = String(remaining);
   }, 1000);
 }
-
 const skipBtn = document.getElementById('countdownSkip');
-if (skipBtn) {
-  skipBtn.addEventListener('click', () => {
-    stopCountdown();
-    beginPlayback();
-  });
-}
+if (skipBtn) skipBtn.addEventListener('click', () => { stopCountdown(); beginPlayback(); });
 
 let lastFocusedElement = null;
 function activateModal() {
@@ -3479,8 +3434,5 @@ document.body.addEventListener('click', (e) => {
 
 })();
 </script>
-<script data-cfasync="false" src="https://budgetezy.org/4/49a604ac59ee21c0597b13ce79e96659"></script>
-<script data-cfasync="false" src="https://capitalhospitals.org/1/87106f7808ce7da6e5ee2b0a98b535d9"></script>
-<script data-cfasync="false" src="https://czernik.org/14/4ae063d4e6a23d9f855396258ebb631b"></script>
 </body>
 </html>

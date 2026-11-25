@@ -8,7 +8,7 @@
 //     (streamhunt-edge worker, KV-warmed every 15 min), then to the last cached copy
 //     of any age. Users keep seeing their links even mid-outage.
 //   - everything else under /api/ (proxy, probe, telemetry): network-only — live data.
-const VERSION = 'v4';
+const VERSION = 'v5';
 const STATIC_CACHE = `sh-static-${VERSION}`;
 const SHELL_CACHE = `sh-shell-${VERSION}`;
 const API_CACHE = `sh-api-${VERSION}`;
@@ -38,8 +38,27 @@ async function cachePut(cacheName, request, response) {
   } catch (err) { /* storage failure must never break the response path */ }
 }
 
-async function catalogHandler(request, url) {
-  // 1) Network-first with timeout — freshest data when origin is healthy.
+async function catalogHandler(request, url, event) {
+  // Serve the last successful catalog immediately. Refresh it in the
+  // background so a Render deploy/cold start never blocks the first paint.
+  const cached = await caches.match(request);
+  if (cached) {
+    const refresh = async () => {
+      try {
+        const res = await fetchWithTimeout(request, 6000);
+        if (res.ok) { await cachePut(API_CACHE, request, res); return; }
+        if (!RETRYABLE.has(res.status)) return;
+      } catch (err) { /* try the edge copy below */ }
+      try {
+        const mirrorRes = await fetchWithTimeout(MIRROR + url.pathname + url.search, 6000);
+        if (mirrorRes.ok) await cachePut(API_CACHE, request, mirrorRes);
+      } catch (err) { /* keep the existing cached response */ }
+    };
+    event.waitUntil(refresh());
+    return cached;
+  }
+
+  // No local copy yet: use the live origin, then the edge mirror.
   try {
     const res = await fetchWithTimeout(request, 6000);
     if (res.ok) {
@@ -60,8 +79,8 @@ async function catalogHandler(request, url) {
   } catch (err) { /* mirror unreachable — continue */ }
 
   // 3) Last cached copy of any age — down-mode floor.
-  const cached = await caches.match(request);
-  if (cached) return cached;
+  const anyCached = await caches.match(request);
+  if (anyCached) return anyCached;
 
   // 4) Nothing anywhere — structured empty payload the app already tolerates.
   return new Response(JSON.stringify({ data: [], offline: true }), {
@@ -93,20 +112,42 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
 
   if (url.pathname.startsWith('/api/')) {
-    if (isCatalogRead(url)) event.respondWith(catalogHandler(event.request, url));
+    if (isCatalogRead(url)) event.respondWith(catalogHandler(event.request, url, event));
     return; // live data (proxy, probe, telemetry) — never intercepted
   }
 
   // Navigation + index: network-first, fall back to cached shell offline.
   if (event.request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
-    event.respondWith(
-      fetch(event.request)
-        .then((res) => {
-          cachePut(SHELL_CACHE, '/index.html', res);
-          return res;
-        })
-        .catch(() => caches.match('/index.html'))
-    );
+    event.respondWith((async () => {
+      const cache = await caches.open(SHELL_CACHE);
+      const cached = await cache.match('/index.html');
+      const refresh = async () => {
+        try {
+          const res = await fetchWithTimeout(event.request, 6000);
+          if (res.ok) await cachePut(SHELL_CACHE, '/index.html', res);
+          else if (!cached) {
+            const mirror = await fetchWithTimeout(MIRROR + '/', 6000).catch(() => null);
+            if (mirror && mirror.ok) await cachePut(SHELL_CACHE, '/index.html', mirror);
+          }
+        } catch (err) {
+          if (!cached) {
+            const mirror = await fetchWithTimeout(MIRROR + '/', 6000).catch(() => null);
+            if (mirror && mirror.ok) await cachePut(SHELL_CACHE, '/index.html', mirror);
+          }
+        }
+      };
+      if (cached) {
+        event.waitUntil(refresh());
+        return cached;
+      }
+      try {
+        const res = await fetchWithTimeout(event.request, 6000);
+        if (res.ok) { await cachePut(SHELL_CACHE, '/index.html', res); return res; }
+      } catch (err) { /* edge fallback below */ }
+      const mirror = await fetchWithTimeout(MIRROR + '/', 6000).catch(() => null);
+      if (mirror && mirror.ok) { await cachePut(SHELL_CACHE, '/index.html', mirror); return mirror; }
+      return new Response('StreamHunt is temporarily unavailable.', { status: 503 });
+    })());
     return;
   }
 
