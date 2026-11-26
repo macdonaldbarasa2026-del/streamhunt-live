@@ -70,10 +70,9 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 /* ---------- APP BAR ---------- */
 .appbar {
   position: fixed; top: 0; left: 0; right: 0; z-index: 60;
-  height: var(--appbar-h);
+  min-height: calc(var(--appbar-h) + env(safe-area-inset-top));
   display: flex; align-items: center; gap: 10px;
-  padding: 0 16px;
-  padding-top: env(safe-area-inset-top);
+  padding: env(safe-area-inset-top) 16px 0;
   background: rgba(10,14,26,.85);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
@@ -135,9 +134,10 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   border: 1px solid rgba(109,92,255,.3);
   box-shadow: 0 4px 16px rgba(109,92,255,.12);
   transition: border-color .2s;
-  position: relative; z-index: 55;
+  position: relative; z-index: 59;
 }
 .searchbar:focus-within { border-color: rgba(109,92,255,.7); }
+body.search-open .install-banner { transform: translateY(-160%); opacity: 0; pointer-events: none; }
 
 /* ---------- SEARCH BAR ---------- */
 .searchbar.show { display: flex; }
@@ -149,7 +149,8 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
 .searchbar input::placeholder { color: var(--text-dim); }
 
 /* ---------- VIEWS ---------- */
-main.view { display: none; padding: calc(var(--appbar-h) + 4px) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 84px); }
+main.view { display: none; padding: calc(var(--appbar-h) + env(safe-area-inset-top) + 4px) 0 calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 84px); }
+body.search-open main.view { padding-top: 12px; }
 main.view.active { display: block; }
 .view-head { padding: 6px 16px 10px; }
 .view-head h1 {
@@ -236,6 +237,7 @@ main.view.active { display: block; }
   background: var(--surface-2); border: 1px solid var(--border);
   border-radius: 20px; padding: 2px 8px;
 }
+.rail-head .count:empty { display: none; }
 .rail-body {
   display: flex; gap: 10px; overflow-x: auto; padding: 2px 16px 8px;
   scroll-snap-type: x mandatory; scrollbar-width: none;
@@ -331,13 +333,17 @@ main.view.active { display: block; }
 .match-top-right { display: flex; align-items: center; gap: 6px; }
 .match-share {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 18px; border-radius: 20px;
+  min-width: 32px; min-height: 28px; padding: 0 7px; border-radius: 20px;
   background: var(--surface-2); color: var(--text-dim); border: 1px solid var(--border);
 }
-.match-share:active { color: var(--accent-2); border-color: var(--accent-2); }
+.match-share:active, .match-share:focus-visible { color: var(--accent-2); border-color: var(--accent-2); outline: none; }
 .match-state.live {
   background: rgba(255,77,109,.12); color: var(--live);
   border-color: rgba(255,77,109,.3); box-shadow: 0 0 10px rgba(255,77,109,.15);
+}
+.match-state.finished {
+  background: rgba(255,255,255,.06); color: var(--text-dim);
+  border-color: rgba(255,255,255,.14);
 }
 .match-teams { display: flex; align-items: center; gap: 8px; margin: 2px 0 6px; }
 .match-team { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; }
@@ -380,7 +386,7 @@ main.view.active { display: block; }
 /* Match rows: one full-width row per match inside the sports grid so
    team-vs-team never overlaps (fixed-width cards used to overflow cells). */
 #matchGrid { grid-template-columns: 1fr; }
-#matchGrid .match-card { width: 100%; max-width: 560px; }
+#matchGrid .match-card { width: 100%; max-width: 560px; margin-inline: auto; }
 #matchGrid .league-section { grid-column: 1 / -1; }
 .league-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 2px 4px; border-top: 1px solid rgba(109,92,255,.2); }
 .league-head .league-name {
@@ -407,6 +413,7 @@ main.view.active { display: block; }
   box-shadow: 0 3px 12px rgba(109,92,255,.35);
 }
 .chip:active { transform: scale(.93); }
+.chip:disabled { opacity: .45; cursor: not-allowed; pointer-events: none; }
 .select {
   height: 40px; padding: 0 12px; border-radius: 20px;
   background: var(--surface); border: 1px solid rgba(109,92,255,.25);
@@ -441,6 +448,7 @@ main.view.active { display: block; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 .card.skeleton .sk-line { margin: 10px 11px; }
 .card.skeleton .sk-line.title { height: 12px; }
+.card.skeleton .sk-line.short { width: 58%; margin-top: 6px; }
 .card.skeleton .card-media { border-bottom: 1px solid var(--border); }
 
 /* ---------- PLAYER (bottom sheet / dialog) ---------- */
@@ -451,7 +459,7 @@ main.view.active { display: block; }
 .modal.active { display: flex; align-items: flex-end; justify-content: center; }
 @media (min-width: 720px) { .modal.active { align-items: center; } }
 .sheet {
-  width: 100%; max-width: 920px; max-height: 94vh;
+  width: 100%; max-width: 920px; max-height: 94vh; max-height: 94dvh;
   background: var(--surface); border: 1px solid var(--border);
   border-radius: 20px 20px 0 0; overflow: hidden;
   display: flex; flex-direction: column;
@@ -472,6 +480,7 @@ main.view.active { display: block; }
   color: #fff; background: rgba(10,14,26,.55); backdrop-filter: blur(4px);
 }
 .wide-btn:active { background: rgba(109,92,255,.7); }
+.wide-btn.active { background: rgba(109,92,255,.85); }
 .pip-btn {
   position: absolute; top: 10px; right: 54px; z-index: 8;
   width: 38px; height: 38px; border-radius: 11px;
@@ -480,6 +489,24 @@ main.view.active { display: block; }
 }
 .pip-btn:active { background: rgba(109,92,255,.7); }
 .pip-btn.active { background: rgba(109,92,255,.85); }
+.player-wrap.countdown-active .wide-btn,
+.player-wrap.countdown-active .pip-btn { display: none; }
+.player-error {
+  position: absolute; inset: 0; z-index: 5;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  padding: 20px; text-align: center;
+  background: rgba(6,9,18,.88); backdrop-filter: blur(6px);
+}
+.player-error[hidden] { display: none; }
+.player-error b { font-size: 15px; color: #fff; }
+.player-error p { font-size: 12.5px; color: var(--text-dim); max-width: 34ch; margin: 0; }
+.player-error-btn {
+  padding: 9px 18px; border-radius: 999px;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #fff; font-size: 12.5px; font-weight: 700;
+  box-shadow: 0 4px 14px rgba(109,92,255,.35);
+}
+.player-error-btn:active { transform: scale(.96); }
 /* Rewind / forward 10s — at the sides so the native timeline stays clear. */
 .seek-btn {
   position: absolute; top: 50%; transform: translateY(-50%); z-index: 5;
@@ -519,17 +546,21 @@ main.view.active { display: block; }
 }
 .player-wrap:fullscreen {
   aspect-ratio: auto; max-height: none;
-  width: 100vw; height: 100vh;
+  width: 100vw; height: 100vh; height: 100dvh;
 }
-.player-wrap:fullscreen video { width: 100vw; height: 100vh; }
+.player-wrap:fullscreen video { width: 100vw; height: 100vh; height: 100dvh; }
 .player-wrap:fullscreen .fs-ad { display: flex; justify-content: center; }
-.player-wrap:-webkit-full-screen { width: 100vw; height: 100vh; }
+.player-wrap:-webkit-full-screen { width: 100vw; height: 100vh; height: 100dvh; }
 .player-wrap:-webkit-full-screen .fs-ad { display: flex; justify-content: center; }
+.player-wrap:fullscreen .wide-btn,
+.player-wrap:fullscreen .pip-btn,
+body.tv-mode .wide-btn,
+body.tv-mode .pip-btn { top: calc(10px + env(safe-area-inset-top)); }
 /* TV MODE (landscape rotation while watching, no fullscreen): video fills the
    screen like a television, overlay ad stays visible. Phones/tablets only —
    desktop always has landscape-shaped windows and keeps the normal sheet. */
-body.tv-mode .sheet { max-height: 100vh; height: 100vh; border-radius: 0; }
-body.tv-mode .player-wrap { aspect-ratio: auto; max-height: none; height: 100vh; }
+body.tv-mode .sheet { max-height: 100vh; max-height: 100dvh; height: 100vh; height: 100dvh; border-radius: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+body.tv-mode .player-wrap { aspect-ratio: auto; max-height: none; height: 100vh; height: 100dvh; flex: none; }
 body.tv-mode .player-wrap video { width: 100%; height: 100%; }
 body.tv-mode .fs-ad { display: flex; justify-content: center; }
 .spinner {
@@ -629,7 +660,7 @@ body.tv-mode .fs-ad { display: flex; justify-content: center; }
 .tab:active svg { transform: scale(.85); }
 
 /* ---------- TOASTS ---------- */
-#toastContainer { position: fixed; left: 0; right: 0; bottom: calc(var(--tabbar-h) + 78px); z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+#toastContainer { position: fixed; left: 0; right: 0; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 78px); z-index: 200; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 .toast {
   max-width: 88vw; padding: 10px 18px; border-radius: 14px;
   background: rgba(24,32,56,.92); border: 1px solid rgba(109,92,255,.3);
@@ -1399,7 +1430,7 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
 
 <!-- PLAYER -->
 <div class="modal" id="playerModal" aria-hidden="true">
-  <div class="sheet" role="dialog" aria-label="Player">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Player">
     <div class="player-wrap" id="playerWrap">
       <video id="mainVideo" controls playsinline></video>
       <button type="button" class="seek-btn back" id="seekBack" aria-label="Rewind 10 seconds" title="Rewind 10 seconds">
@@ -1418,6 +1449,11 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
       </button>
       <div class="spinner" id="playerSpinner"></div>
+      <div class="player-error" id="playerError" hidden>
+        <b>Stream unavailable</b>
+        <p>All backup servers failed to respond. Tap retry or pick another server below.</p>
+        <button class="player-error-btn" id="playerErrorRetry" type="button">⟳ Retry stream</button>
+      </div>
       <div class="countdown" id="countdownOverlay" aria-hidden="true">
         <div class="c-title" id="countdownTitle">Loading…</div>
         <div class="c-label">Preparing your stream — starts in</div>
@@ -1458,7 +1494,7 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
 </div>
 
 <!-- INSTALL PROMPT — appears when the app is not installed -->
-<div class="install-banner" id="installBanner" role="dialog" aria-label="Install StreamHunt" hidden>
+<div class="install-banner" id="installBanner" role="region" aria-label="Install StreamHunt" hidden>
   <span class="install-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg></span>
   <div class="install-copy">
     <b>Install StreamHunt</b>
@@ -1896,6 +1932,10 @@ if (pipBtn) {
     };
     el.video.addEventListener('enterpictureinpicture', () => { syncPip(); startPipAdCycle(); });
     el.video.addEventListener('leavepictureinpicture', () => { if (!pipAdActive) stopPipAdCycle(); syncPip(); });
+    el.video.addEventListener('webkitpresentationmodechanged', () => {
+      if (inPip()) { syncPip(); startPipAdCycle(); }
+      else { if (!pipAdActive) stopPipAdCycle(); syncPip(); }
+    });
   }
 }
 
@@ -2070,7 +2110,7 @@ function matchCard(match) {
       <span class="match-league">${escapeHtml(match.league || '')}</span>
       <span class="match-top-right">
         <span class="match-state ${stateClass}">${escapeHtml(label)}</span>
-        <span class="match-share" role="button" aria-label="Share this match" title="Share this match">
+        <span class="match-share" role="button" tabindex="0" aria-label="Share this match" title="Share this match">
           <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>
         </span>
       </span>
@@ -2232,7 +2272,11 @@ async function loadEmpire(opts = {}) {
     const json = await res.json();
     const data = Array.isArray(json.data) ? json.data : [];
     state.feedStatus.catalog = 'ready';
-    if (store) splitEmpire(data);
+    if (store === 'tv') {
+      state.empire.TV = data.map((item, index) => ({ ...item, _idx: index }));
+    } else if (store) {
+      splitEmpire(data);
+    }
     renderFeedHealth();
     return data;
   } catch (e) {
@@ -2250,11 +2294,21 @@ function applySearch() {
   return { TV: filter(state.empire.TV), SPORTS: filter(state.empire.SPORTS), MUSIC: filter(state.empire.MUSIC) };
 }
 
+function filterMatchesByQuery(list) {
+  const q = state.query.trim().toLowerCase();
+  if (!q) return list;
+  return list.filter((m) => {
+    const home = (m.homeTeam && m.homeTeam.name) || '';
+    const away = (m.awayTeam && m.awayTeam.name) || '';
+    return `${m.league || ''} ${m.title || ''} ${home} ${away}`.toLowerCase().includes(q);
+  });
+}
+
 // ---------- RENDER ----------
 function renderHome() {
   const { TV, SPORTS, MUSIC } = applySearch();
   const epicList = SPORTS.filter((i) => /empire-epic/i.test(i.id) || /decrypt/i.test(i.description || ''));
-  const matches = state.matches.filter((m) => m.state !== 'post' && (m.streams || []).length > 0);
+  const matches = filterMatchesByQuery(state.matches.filter((m) => m.state !== 'post' && (m.streams || []).length > 0));
 
   document.getElementById('statChannels').textContent = state.empire.TV.length || '–';
   document.getElementById('statSports').textContent = state.empire.SPORTS.length || '–';
@@ -2310,12 +2364,20 @@ function renderHome() {
     ? TV.slice(0, 14).map((i) => cardHtml(i)).join('')
     : state.feedStatus.catalog === 'error'
       ? emptyState('Channels could not load', 'The live catalog is temporarily unavailable. Tap refresh to try again.')
-      : skeletons(6);
+      : state.query.trim()
+        ? emptyState('No matching channels', `Nothing matches “${state.query.trim()}”.`)
+        : state.empire.TV.length
+          ? emptyState('No channels right now', 'Try changing the country filter or tap refresh.')
+          : skeletons(6);
   el.musicRail.innerHTML = MUSIC.length
     ? MUSIC.slice(0, 14).map((i) => cardHtml(i)).join('')
     : state.feedStatus.catalog === 'error'
       ? emptyState('Music could not load', 'The live catalog is temporarily unavailable. Tap refresh to try again.')
-      : skeletons(6);
+      : state.query.trim()
+        ? emptyState('No matching music', `Nothing matches “${state.query.trim()}”.`)
+        : state.empire.MUSIC.length
+          ? emptyState('No music channels', 'Tap refresh to reload.')
+          : skeletons(6);
 }
 
 function renderSports() {
@@ -2329,22 +2391,28 @@ function renderSports() {
   // creative on every 90s feed refresh — an artificial impression refresh.
   const existingAdHost = document.getElementById('matchAdBanner');
 
-  const groups = groupByLeague(state.matches);
-  const competitionCount = new Set(state.matches.map((m) => m.league || 'Other')).size;
-  el.matchStatus.textContent = state.matches.length
-    ? `${state.matches.length} fixture(s) across ${competitionCount} competition${competitionCount > 1 ? 's' : ''}`
-    : state.feedStatus.sports === 'error' ? 'Live fixtures are temporarily unavailable.' : 'Loading fixtures…';
+  const filteredMatches = filterMatchesByQuery(state.matches);
+  const groups = groupByLeague(filteredMatches);
+  const competitionCount = new Set(filteredMatches.map((m) => m.league || 'Other')).size;
+  el.matchStatus.textContent = filteredMatches.length
+    ? `${filteredMatches.length} fixture(s) across ${competitionCount} competition${competitionCount > 1 ? 's' : ''}`
+    : state.feedStatus.sports === 'error'
+      ? 'Live fixtures are temporarily unavailable.'
+      : state.query.trim()
+        ? `No fixtures match “${state.query.trim()}”.`
+        : 'Loading fixtures…';
   // Rebuild the fixture grid only when the data actually changed. A 90s
   // background refresh used to re-create the inline ad creative each cycle
   // (an artificial impression refresh) and reset the list scroll.
   const matchSig = JSON.stringify([
     state.feedStatus.sports,
-    state.matches.map((m) => [m.id, m.state, m.status || '', (m.streams || []).length,
+    state.query.trim().toLowerCase(),
+    filteredMatches.map((m) => [m.id, m.state, m.status || '', (m.streams || []).length,
       (m.homeTeam && m.homeTeam.score) || '', (m.awayTeam && m.awayTeam.score) || ''])
   ]);
   if (matchSig !== renderSports._matchSig) {
     renderSports._matchSig = matchSig;
-    el.matchGrid.innerHTML = state.matches.length
+    el.matchGrid.innerHTML = filteredMatches.length
       ? groups.map((g) => `
           <div class="league-section">
             <div class="league-head">
@@ -2355,10 +2423,10 @@ function renderSports() {
           ${g.matches.map(matchCard).join('')}`).join('')
       : state.feedStatus.sports === 'error'
         ? emptyState('Could not load fixtures', 'Your internet may be connected; the live fixtures service did not respond. Try refreshing in a moment.')
-        : emptyState('No fixtures found', 'Try changing the filter or come back a bit later.');
+        : emptyState('No fixtures found', state.query.trim() ? `Nothing matches “${state.query.trim()}”.` : 'Try changing the filter or come back a bit later.');
 
     // Inline ad slot: after the 4th fixture card, only when genuinely visible.
-    if (state.matches.length > 5) {
+    if (filteredMatches.length > 5) {
       const adWrap = document.createElement('div');
       adWrap.className = 'ad-inline';
       if (existingAdHost) adWrap.appendChild(existingAdHost);
@@ -2753,6 +2821,8 @@ function resetVideo() {
   clearRetryGlow();
   state.streamToken += 1;
   if (state.hls) { state.hls.destroy(); state.hls = null; }
+  const errEl = document.getElementById('playerError');
+  if (errEl) errEl.hidden = true;
   el.qualityPills.innerHTML = '';
   resetQualityLabel();
   el.video.pause();
@@ -2764,6 +2834,7 @@ function resetVideo() {
 // next queue source, or (ultimately) the power-cycle in handleStreamFailure.
 function advanceSource(token) {
   if (token !== state.streamToken) return;
+  const nextToken = ++state.streamToken;
   noteSourceSwitch();
   clearStreamTimer();
   stopStallWatchdog();
@@ -2775,7 +2846,7 @@ function advanceSource(token) {
   state.sourceIndex += 1;
   if (state.sourceIndex < state.sourceAttempts.length) {
     showToast('Trying another playback route…');
-    tryPlaybackSource(token);
+    tryPlaybackSource(nextToken);
   } else {
     const failed = state.queue[state.queueIndex];
     if (failed) reportFailedSource(failed, state.sourceStats);
@@ -2997,12 +3068,15 @@ async function handleStreamFailure() {
     if (rebuilt) { playQueueItem(); return; }
   }
   el.spinner.style.display = 'none';
+  const errEl = document.getElementById('playerError');
+  if (errEl) errEl.hidden = false;
   showToast('All sources failed. Tap ⟳ to force a fresh scan.', 'error');
 }
 
 // ---------- COUNTDOWN & PLAYBACK ----------
 function stopCountdown() {
   if (state.countdownTimer) { clearInterval(state.countdownTimer); state.countdownTimer = null; }
+  if (playerWrap) playerWrap.classList.remove('countdown-active');
   const overlay = document.getElementById('countdownOverlay');
   if (overlay) { overlay.classList.remove('show'); overlay.setAttribute('aria-hidden', 'true'); }
   const cAd = document.getElementById('countdownAd');
@@ -3013,6 +3087,9 @@ function beginPlayback() {
 }
 function startCountdown(seconds = 4) {
   stopCountdown();
+  const errEl = document.getElementById('playerError');
+  if (errEl) errEl.hidden = true;
+  if (playerWrap) playerWrap.classList.add('countdown-active');
   const overlay = document.getElementById('countdownOverlay');
   const num = document.getElementById('countdownNum');
   const titleEl = document.getElementById('countdownTitle');
@@ -3232,6 +3309,12 @@ document.getElementById('forceRetry').addEventListener('click', () => {
   state.cycleCount = 0;
   playQueueItem();
 });
+const playerErrorRetryBtn = document.getElementById('playerErrorRetry');
+if (playerErrorRetryBtn) {
+  playerErrorRetryBtn.addEventListener('click', () => {
+    document.getElementById('forceRetry').click();
+  });
+}
 el.modal.addEventListener('click', (e) => { if (e.target === el.modal) closeModal(); });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
@@ -3267,6 +3350,7 @@ el.qualityPills.addEventListener('click', (e) => {
 function setSearchOpen(open) {
   state.searchOpen = Boolean(open);
   el.searchbar.classList.toggle('show', state.searchOpen);
+  document.body.classList.toggle('search-open', state.searchOpen);
   const toggle = document.getElementById('searchToggle');
   if (toggle) toggle.setAttribute('aria-expanded', state.searchOpen ? 'true' : 'false');
   if (state.searchOpen) {
@@ -3282,27 +3366,36 @@ el.searchInput.addEventListener('input', (e) => {
   renderAll();
 });
 
+let matchReqId = 0;
+let tvReqId = 0;
+
 document.getElementById('matchFilters').addEventListener('click', async (e) => {
   const chip = e.target.closest('.chip');
   if (!chip) return;
+  const reqId = ++matchReqId;
   document.querySelectorAll('#matchFilters .chip').forEach((c) => c.classList.remove('active'));
   chip.classList.add('active');
   state.matchState = chip.dataset.state;
   el.matchGrid.innerHTML = skeletons(6, true);
   await loadMatches();
+  if (reqId !== matchReqId) return;
   renderSports();
   renderHome();
 });
 
 el.countrySelect.addEventListener('change', async (e) => {
+  const reqId = ++tvReqId;
   state.country = e.target.value;
   el.tvGrid.innerHTML = skeletons(8);
   if (state.tvCategory === 'TV') {
-    await loadEmpire({ category: 'TV' });
+    await loadEmpire({ category: 'TV', store: 'tv' });
+    if (reqId !== tvReqId) return;
     renderTv();
     renderHome();
   } else {
-    state.tvItems = await loadEmpire({ category: state.tvCategory, store: false });
+    const items = await loadEmpire({ category: state.tvCategory, store: false });
+    if (reqId !== tvReqId) return;
+    state.tvItems = items;
     renderTv();
   }
 });
@@ -3310,16 +3403,20 @@ el.countrySelect.addEventListener('change', async (e) => {
 document.getElementById('tvCategories').addEventListener('click', async (e) => {
   const chip = e.target.closest('.chip');
   if (!chip || chip.classList.contains('active')) return;
+  const reqId = ++tvReqId;
   document.querySelectorAll('#tvCategories .chip').forEach((c) => c.classList.remove('active'));
   chip.classList.add('active');
   state.tvCategory = chip.dataset.cat;
   el.tvGrid.innerHTML = skeletons(8);
   if (state.tvCategory === 'TV') {
-    await loadEmpire({ category: 'TV' });
+    await loadEmpire({ category: 'TV', store: 'tv' });
+    if (reqId !== tvReqId) return;
     renderTv();
     renderHome();
   } else {
-    state.tvItems = await loadEmpire({ category: state.tvCategory, store: false });
+    const items = await loadEmpire({ category: state.tvCategory, store: false });
+    if (reqId !== tvReqId) return;
+    state.tvItems = items;
     renderTv();
   }
 });
@@ -3361,6 +3458,18 @@ async function shareMatch(match) {
     showToast('Could not share — copy the link from the address bar', 'error');
   }
 }
+
+// Global keyboard activation for .match-share
+document.body.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const shareChip = e.target.closest('.match-share');
+  if (!shareChip) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const card = shareChip.closest('[data-event]');
+  const match = card && state.matches.find((m) => String(m.id) === String(card.dataset.event));
+  if (match) shareMatch(match);
+});
 
 // Global click routing for cards (rails + grids share delegation)
 document.body.addEventListener('click', (e) => {
@@ -3433,7 +3542,7 @@ document.body.addEventListener('click', (e) => {
     const data = await loadEmpire();
     if (!data || !data.length) return;
     const epicNow = (state.empire.SPORTS || []).filter((i) => /empire-epic/i.test(i.id) || /decrypt/i.test(i.description || '')).length;
-    if (epicNow !== lastEpicCount) showToast(`+${Math.max(epicNow - lastEpicCount, 0)} new link(s) found`);
+    if (epicNow > lastEpicCount) showToast(`+${epicNow - lastEpicCount} new link(s) found`);
     lastEpicCount = epicNow;
     renderAll();
   }, 90000);
