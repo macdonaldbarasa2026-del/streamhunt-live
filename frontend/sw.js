@@ -8,11 +8,11 @@
 //     (streamhunt-edge worker, KV-warmed every 15 min), then to the last cached copy
 //     of any age. Users keep seeing their links even mid-outage.
 //   - everything else under /api/ (proxy, probe, telemetry): network-only — live data.
-const VERSION = 'v6';
+const VERSION = 'v7';
 const STATIC_CACHE = `sh-static-${VERSION}`;
 const SHELL_CACHE = `sh-shell-${VERSION}`;
 const API_CACHE = `sh-api-${VERSION}`;
-const STATIC_ASSETS = ['/icons/icon-192.png', '/icons/icon-512.png', '/manifest.webmanifest', '/vendor/hls.min.js'];
+const STATIC_ASSETS = ['/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-icon-512.png', '/manifest.webmanifest', '/vendor/hls.min.js'];
 const MIRROR = 'https://streamhunt-edge.curlwet.workers.dev';
 const RETRYABLE = new Set([502, 503, 504]);
 

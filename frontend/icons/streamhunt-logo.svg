@@ -17,6 +17,6 @@
   <path d="M780 428 C900 470 985 540 975 640 C960 720 780 790 520 800 C430 805 340 810 278 818 C500 760 760 740 880 660 C950 610 920 520 780 428 Z" fill="url(#white)" stroke="#000" stroke-width="10" stroke-linejoin="round"/>
   <path d="M578 372 L783 472 L578 588 Z" fill="url(#mag)" stroke="url(#mag)" stroke-width="26" stroke-linejoin="round"/>
   <g filter="url(#glow)" fill="none" stroke-linecap="round"><path d="M120 735 C130 800 430 775 700 705 C950 640 1190 570 1190 450 C1190 380 1050 355 985 362" stroke="#000" stroke-width="44"/><path d="M120 735 C130 790 430 765 700 697 C950 632 1180 560 1180 450 C1180 385 1050 362 985 368" stroke="url(#magR)" stroke-width="26"/><path d="M140 740 C300 770 560 720 760 660" stroke="#ffd6ff" stroke-width="5" opacity="0.7"/></g>
-  <g font-family="Montserrat, Poppins, Arial Black, Arial, sans-serif" font-weight="900" font-style="italic" font-size="190"><text x="85" y="1005" fill="#fff" textLength="650" lengthAdjust="spacingAndGlyphs">Stream</text><text x="755" y="1005" fill="url(#hunt)" textLength="445" lengthAdjust="spacingAndGlyphs">Hunt</text></g>
+  <g font-family="Montserrat, Poppins, Arial Black, Arial, sans-serif" font-weight="900" font-style="italic" font-size="190"><text x="85" y="1005" fill="#fff" textLength="650" lengthAdjust="spacingAndGlyphs">Stream</text><text x="830" y="1005" font-size="130" fill="url(#hunt)">Hunt</text></g>
   <path d="M235 1130 C500 1030 800 1015 1022 1055 C800 1040 500 1060 235 1130 Z" fill="url(#magR)"/>
 </svg>
