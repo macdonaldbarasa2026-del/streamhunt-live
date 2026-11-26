@@ -1478,6 +1478,103 @@ async function mergeEpicServers(events: SportsEvent[]): Promise<void> {
  if (added) console.log(`[Sports] Attached ${added} EpicSport server option(s) to events by similarity match`);
 }
 
+
+// =====================================================
+// SPORTHUNT SPORTS STREAMING PLATFORM REGISTRY
+// =====================================================
+
+const PLATFORMS = [
+  // EpicSport Family
+  { name: 'epicsport', base: 'https://epicsport.me', path: '', pattern: /play\.php\?id=/, generic: true },
+  { name: 'epicsport-live', base: 'https://epicsport.live', path: '', pattern: /play\.php\?id=/, generic: true },
+  { name: 'epicsport-hd', base: 'https://epicsport-hd.com', path: '', pattern: /play\.php\?id=/, generic: true },
+
+  // SportRime
+  { name: 'sportrime', base: 'https://www.sportrime.tv', path: '', pattern: /\/embed-[^.]+\.html/, generic: true },
+
+  // VIPLeague
+  { name: 'vipleague', base: 'https://www.vipleague.im', path: 'watch', pattern: /\/watch\//, generic: true },
+  { name: 'vipleague-live', base: 'https://vipleaguelive.com', path: '', pattern: /\/live\//, generic: true },
+
+  // SportSurge
+  { name: 'sportsurge', base: 'https://sportsurge.net', path: 'games', pattern: /\/games\/.+/, generic: true },
+  { name: 'sportsurge-clone', base: 'https://sportsurge.gg', path: 'games', pattern: /\/games\/.+/, generic: true },
+
+  // Cricket and Soccer
+  { name: 'cricfree', base: 'https://www.cricfree.cc', path: 'cricket', pattern: /\/cricket\//, generic: true },
+  { name: 'cricfree-soccer', base: 'https://www.cricfree.cc', path: 'soccer', pattern: /\/soccer\//, generic: true },
+
+  // StreamEast
+  { name: 'streameast', base: 'https://streameast.us', path: '', pattern: /\/live\//, generic: true },
+  { name: 'streameast-clone', base: 'https://www.streameast.co', path: '', pattern: /\/live\//, generic: true },
+
+  // 1TimeStream
+  { name: '1times', base: 'https://www.1times.tv', path: '', pattern: /\/live\//, generic: true },
+
+  // FirstRow Sports
+  { name: 'firstrow', base: 'https://www.firstrowsports.tv', path: '', pattern: /\/watch\//, generic: true },
+
+  // Livesport
+  { name: 'livesport', base: 'https://www.livesport.tv', path: '', pattern: /\/tv\//, generic: true },
+
+  // MeWatch
+  { name: 'mewatch', base: 'https://mewatch.asia', path: 'live', pattern: /\/live\//, generic: true },
+
+  // HotStar
+  { name: 'hotstar', base: 'https://www.hotstar.com', path: 'in/sports/cricket', pattern: /\/in\/sports\//, generic: true },
+
+  // Sporty
+  { name: 'sporty', base: 'https://sportytrader.com', path: 'live', pattern: /\/live\//, generic: true },
+
+  // Bet365
+  { name: 'bet365', base: 'https://www.bet365.com', path: 'sport', pattern: /\/sport\/.+/, generic: true },
+
+  // YouTube Sports
+  { name: 'youtube-sports', base: 'https://www.youtube.com', path: 'hashtag/sports', pattern: /\/watch\?/, generic: true },
+
+  // Generic fallbacks
+  { name: 'generic-sports', base: 'https://www.sport-tv-stream.net', path: '', pattern: /\/tv\//, generic: true },
+  { name: 'generic-bet', base: 'https://www.bet365.com', path: 'sport', pattern: /\/sport\/.+/, generic: true },
+  { name: 'generic-vip', base: 'https://www.vipleague.tv', path: '', pattern: /\/watch\//, generic: true }
+];
+
+
+// Identify which registered platform owns a URL.
+function findSportsPlatform(rawUrl: string) {
+  try {
+    const url = new URL(rawUrl);
+
+    return PLATFORMS.find(platform => {
+      const base = new URL(platform.base);
+
+      return (
+        url.hostname.toLowerCase() === base.hostname.toLowerCase() &&
+        platform.pattern.test(url.pathname + url.search)
+      );
+    }) || null;
+  } catch {
+    return null;
+  }
+}
+
+// Validate and classify publicly accessible HTTPS source URLs.
+function classifySportsSource(rawUrl: string) {
+  const platform = findSportsPlatform(rawUrl);
+
+  if (!platform) return null;
+
+  return {
+    platform: platform.name,
+    url: rawUrl,
+    generic: platform.generic,
+    type: /\.m3u8(?:$|\?)/i.test(rawUrl)
+      ? 'hls'
+      : /\.mpd(?:$|\?)/i.test(rawUrl)
+        ? 'dash'
+        : 'embed'
+  };
+}
+
 class SportsFinder {
  private static cache = new Map<string, { at: number; events: SportsEvent[] }>();
  private static normalizeEvent(raw: any, league: EspnLeague): SportsEvent {
