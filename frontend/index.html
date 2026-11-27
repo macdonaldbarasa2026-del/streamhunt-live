@@ -2508,12 +2508,27 @@ async function loadMatches() {
   renderFeedHealth();
   el.matchStatus.textContent = 'Loading fixtures…';
   try {
-    const params = new URLSearchParams({ limit: '80' });
-    if (state.matchState !== 'active') params.set('state', state.matchState);
-    const res = await fetchRetry(`/api/v1/sports/events?${params.toString()}`);
-    if (!res.ok) throw new Error('events failed');
-    const json = await res.json();
-    state.matches = Array.isArray(json.data) ? json.data : [];
+    const loadState = async (matchState) => {
+      const params = new URLSearchParams({ limit: '80', state: matchState });
+      const res = await fetchRetry(`/api/v1/sports/events?${params.toString()}`);
+      if (!res.ok) throw new Error(`${matchState} events failed`);
+      const json = await res.json();
+      return Array.isArray(json.data) ? json.data : [];
+    };
+    if (state.matchState === 'active') {
+      // Fetch both categories explicitly so the combined filter cannot silently
+      // omit scheduled fixtures when the live feed only returns in-progress games.
+      const [live, upcoming] = await Promise.all([loadState('live'), loadState('upcoming')]);
+      const seen = new Set();
+      state.matches = [...live, ...upcoming].filter((match) => {
+        const id = String(match.id);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    } else {
+      state.matches = await loadState(state.matchState);
+    }
     state.feedStatus.sports = 'ready';
     renderFeedHealth();
   } catch (e) {
