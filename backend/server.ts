@@ -3201,6 +3201,10 @@ fastify.post('/api/v1/epic/ingest', async (request, reply) => {
     referer: e.referer || '',
     clearkey: e.clearkey || ''
   }));
+  // Cloudflare has already probed these links before posting them. In Render's
+  // cache-only mode, trust that fresh authenticated result over a stale local
+  // death mark that could hide a working link from the frontend.
+  if (RENDER_CACHE_ONLY) for (const entry of normalized) markStreamVerified(entry.url);
   const size = await EpicPool.append(normalized);
   await cacheSet('epic:worker_ts', String(Date.now()), 30 * 60);
   console.log(`[SCOUT] Ingested ${normalized.length} link(s) -> pool ${size}`);
