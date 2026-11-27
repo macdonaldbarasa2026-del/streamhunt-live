@@ -1,7 +1,7 @@
 # Render Blueprint — StreamHunt (temporary host while Serv00 verifies)
 services:
   - type: web
-    name: streamhunt
+    name: streamhuntapp
     runtime: node
     plan: free
     region: frankfurt        # closest to ap-southeast-1 Upstash among free regions
@@ -14,6 +14,8 @@ services:
         value: "22"
       # Upstash Redis (TLS) — set the value in the Render dashboard, never in git
       - key: REDIS_URL
+        sync: false
+      - key: WORKER_SECRET
         sync: false
       - key: TCP_PORT
         value: "30001"       # internal only on Render (10000 is reserved by Render); HTTP is the public path
