@@ -2512,15 +2512,31 @@ async function loadMatches() {
   renderFeedHealth();
   el.matchStatus.textContent = 'Loading fixtures…';
   try {
-    // No state means the API returns both live and pre-match events while
-    // excluding finished ones. Keep this as one request so one category
-    // failing cannot empty the combined Live & Upcoming view.
-    const params = new URLSearchParams({ limit: '160' });
-    if (state.matchState !== 'active') params.set('state', state.matchState);
-    const res = await fetchRetry(`/api/v1/sports/events?${params.toString()}`);
-    if (!res.ok) throw new Error('events failed');
-    const json = await res.json();
-    state.matches = Array.isArray(json.data) ? json.data : [];
+    const loadState = async (matchState) => {
+      const params = new URLSearchParams({ limit: '80', state: matchState });
+      const res = await fetchRetry(`/api/v1/sports/events?${params.toString()}`);
+      if (!res.ok) throw new Error(`${matchState} events failed`);
+      const json = await res.json();
+      return Array.isArray(json.data) ? json.data : [];
+    };
+    if (state.matchState === 'active') {
+      // Load both explicit feeds. Keep either successful result if the other
+      // feed is temporarily unavailable, then merge without duplicate cards.
+      const results = await Promise.allSettled([loadState('live'), loadState('upcoming')]);
+      const matches = results.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+      if (!matches.length && results.every((result) => result.status === 'rejected')) {
+        throw new Error('live and upcoming events failed');
+      }
+      const seen = new Set();
+      state.matches = matches.filter((match) => {
+        const id = String(match.id);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    } else {
+      state.matches = await loadState(state.matchState);
+    }
     state.feedStatus.sports = 'ready';
     renderFeedHealth();
   } catch (e) {
