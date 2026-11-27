@@ -2092,7 +2092,8 @@ function groupByLeague(matches) {
 function matchCard(match) {
   const live = match.state === 'in';
   const stateClass = live ? 'live' : match.state === 'post' ? 'finished' : '';
-  const label = live ? 'LIVE' : match.state === 'post' ? 'FT' : (kickoffLabel(match) || match.status || 'SOON');
+  const kickoff = kickoffLabel(match);
+  const label = live ? 'LIVE' : match.state === 'post' ? 'FT' : `UPCOMING${kickoff ? ` · ${kickoff}` : ''}`;
   const streams = (match.streams || []).filter((s) => s && (s.streamManifestUrl || s.url));
   const servers = [];
   const seenServers = new Set();
@@ -2308,12 +2309,12 @@ function filterMatchesByQuery(list) {
 function renderHome() {
   const { TV, SPORTS, MUSIC } = applySearch();
   const epicList = SPORTS.filter((i) => /empire-epic/i.test(i.id) || /decrypt/i.test(i.description || ''));
-  const matches = filterMatchesByQuery(state.matches.filter((m) => m.state !== 'post' && (m.streams || []).length > 0));
+  const matches = filterMatchesByQuery(state.matches.filter((m) => m.state !== 'post'));
 
   document.getElementById('statChannels').textContent = state.empire.TV.length || '–';
   document.getElementById('statSports').textContent = state.empire.SPORTS.length || '–';
   document.getElementById('statMusic').textContent = state.empire.MUSIC.length || '–';
-  document.getElementById('matchCount').textContent = matches.length ? `${matches.length} live` : '';
+  document.getElementById('matchCount').textContent = matches.length ? `${matches.length} fixtures` : '';
   document.getElementById('epicCount').textContent = epicList.length ? `${epicList.length}` : '';
   document.getElementById('tvCount').textContent = TV.length ? `${TV.length}` : '';
   document.getElementById('musicCount').textContent = MUSIC.length ? `${MUSIC.length}` : '';
@@ -2343,7 +2344,7 @@ function renderHome() {
     ? matches.slice(0, 12).map((m) => matchCard(m)).join('')
     : state.feedStatus.sports === 'error'
       ? emptyState('Fixtures temporarily unavailable', 'Your internet is connected, but the live fixtures service did not respond. Tap refresh to try again.')
-      : emptyState('No live matches right now', 'Fixtures appear as soon as the provider publishes them.');
+    : emptyState('No live or upcoming matches right now', 'Fixtures appear as soon as the provider publishes them.');
   // Home rail: Epic decrypted links AND every other live network channel,
   // interleaved — the source pool is bigger than Epic alone.
   const otherLinks = SPORTS.filter((i) => !/empire-epic/i.test(i.id) && !/decrypt/i.test(i.description || ''));
@@ -2394,8 +2395,11 @@ function renderSports() {
   const filteredMatches = filterMatchesByQuery(state.matches);
   const groups = groupByLeague(filteredMatches);
   const competitionCount = new Set(filteredMatches.map((m) => m.league || 'Other')).size;
+  const matchScope = state.matchState === 'live' ? 'live'
+    : state.matchState === 'upcoming' ? 'upcoming'
+      : state.matchState === 'finished' ? 'finished' : 'live and upcoming';
   el.matchStatus.textContent = filteredMatches.length
-    ? `${filteredMatches.length} fixture(s) across ${competitionCount} competition${competitionCount > 1 ? 's' : ''}`
+    ? `${filteredMatches.length} ${matchScope} fixture(s) across ${competitionCount} competition${competitionCount > 1 ? 's' : ''}`
     : state.feedStatus.sports === 'error'
       ? 'Live fixtures are temporarily unavailable.'
       : state.query.trim()
@@ -2508,27 +2512,15 @@ async function loadMatches() {
   renderFeedHealth();
   el.matchStatus.textContent = 'Loading fixtures…';
   try {
-    const loadState = async (matchState) => {
-      const params = new URLSearchParams({ limit: '80', state: matchState });
-      const res = await fetchRetry(`/api/v1/sports/events?${params.toString()}`);
-      if (!res.ok) throw new Error(`${matchState} events failed`);
-      const json = await res.json();
-      return Array.isArray(json.data) ? json.data : [];
-    };
-    if (state.matchState === 'active') {
-      // Fetch both categories explicitly so the combined filter cannot silently
-      // omit scheduled fixtures when the live feed only returns in-progress games.
-      const [live, upcoming] = await Promise.all([loadState('live'), loadState('upcoming')]);
-      const seen = new Set();
-      state.matches = [...live, ...upcoming].filter((match) => {
-        const id = String(match.id);
-        if (seen.has(id)) return false;
-        seen.add(id);
-        return true;
-      });
-    } else {
-      state.matches = await loadState(state.matchState);
-    }
+    // No state means the API returns both live and pre-match events while
+    // excluding finished ones. Keep this as one request so one category
+    // failing cannot empty the combined Live & Upcoming view.
+    const params = new URLSearchParams({ limit: '160' });
+    if (state.matchState !== 'active') params.set('state', state.matchState);
+    const res = await fetchRetry(`/api/v1/sports/events?${params.toString()}`);
+    if (!res.ok) throw new Error('events failed');
+    const json = await res.json();
+    state.matches = Array.isArray(json.data) ? json.data : [];
     state.feedStatus.sports = 'ready';
     renderFeedHealth();
   } catch (e) {
