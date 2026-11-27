@@ -24,6 +24,8 @@ const SECTION_CACHE_TTL = Number(process.env.SECTION_CACHE_TTL || 120);
 const FETCH_TIMEOUT_MS = Number(process.env.FETCH_TIMEOUT_MS || 60000);
 const MAX_PROXY_BYTES = Number(process.env.MAX_PROXY_BYTES || 25 * 1024 * 1024);
 const AGGRESSIVE_MODE = process.env.AGGRESSIVE_MODE === 'true';
+// Render serves shared Redis snapshots; Cloudflare workers own discovery and refresh scraping.
+const RENDER_CACHE_ONLY = Boolean(process.env.RENDER_EXTERNAL_URL);
 // EpicSport/livetv match-discovery cap per scan cycle. Youcine-class coverage
 // needs every match page, not a 12-page slice (env-tunable for small instances).
 const EPIC_SCAN_MAX_MATCHES = Math.max(1, Math.min(60, Number(process.env.EPIC_SCAN_MAX_MATCHES || 40) || 40));
@@ -680,6 +682,7 @@ class EpicSportScraper {
 
  // 7. FULL PIPELINE — bypass gateway, discover matches, deep-harvest streams
  static async scrape(maxMatches = 12): Promise<PlaylistEntry[]> {
+  if (RENDER_CACHE_ONLY) return [];
   const results: PlaylistEntry[] = [];
   const bases: string[] = [];
   const gatewayHost = await this.authenticate();
@@ -945,6 +948,7 @@ class LivetvScraper {
  }
 
  static async scrape(maxEvents = EPIC_SCAN_MAX_MATCHES): Promise<PlaylistEntry[]> {
+  if (RENDER_CACHE_ONLY) return [];
   try {
    const index = await this.fetchDocument(this.INDEX);
    const ids = new Map<string, string>();
@@ -1079,6 +1083,7 @@ class ScrapeEngine {
  static async fetchPlaylist(url: string, ttlMs = CATALOG_TTL_MS): Promise<PlaylistEntry[]> {
  const cached = this.playlistCache.get(url);
  if (cached && Date.now() - cached.at < ttlMs) return cached.entries;
+ if (RENDER_CACHE_ONLY) return cached?.entries ?? [];
  try {
  const response = await fetch(url, {
  headers: { 'User-Agent': 'StreamHunt/2.0' },
@@ -1128,6 +1133,22 @@ class IptvCatalog {
  }
 
  private static async build(): Promise<Catalog> {
+ if (RENDER_CACHE_ONLY) {
+  const raw = await cacheGet(`live_sections_v6_categories_${STREAMS_PER_CATEGORY}`)
+    || await cacheGet(`warm:live_sections_v6_${STREAMS_PER_CATEGORY}`);
+  const sections = raw ? JSON.parse(raw) as LiveSection[] : [];
+  const byCategory: Catalog = { TV: [], SPORTS: [], MUSIC: [], MOVIES: [], SERIES: [], KIDS: [], NEWS: [], DOCS: [] };
+  const byCountry: CountryCatalog = {};
+  for (const section of sections) {
+   if (!section.streamManifestUrl) continue;
+   const entry: PlaylistEntry = { url: section.streamManifestUrl, title: section.title || '', logo: section.thumbnailUrl || '', group: section.category || 'TV', country: section.country || '', tvgId: '', userAgent: section.userAgent || '', referer: section.referer || '' };
+   const category = section.category || 'TV';
+   if (byCategory[category]) byCategory[category].push(entry);
+   if (entry.country && /^[a-z]{2}$/i.test(entry.country)) (byCountry[entry.country.toLowerCase()] ||= []).push(entry);
+  }
+  this.snapshot = { at: Date.now(), byCategory, byCountry };
+  return byCategory;
+ }
  let entries = await ScrapeEngine.fetchPlaylist('https://iptv-org.github.io/iptv/index.m3u', CATALOG_TTL_MS);
  if (!entries.length) {
  console.warn('Primary catalog unavailable, falling back to category playlists');
@@ -1600,6 +1621,12 @@ class SportsFinder {
  const cacheKey = normalizedDate || 'today';
  const cached = this.cache.get(cacheKey);
  if (cached && Date.now() - cached.at < SPORTS_CACHE_TTL) return cached.events;
+ if (RENDER_CACHE_ONLY) {
+  const raw = await cacheGet(`warm:sports_events:${cacheKey}`);
+  const events = raw ? JSON.parse(raw) as SportsEvent[] : [];
+  if (events.length) this.cache.set(cacheKey, { at: Date.now(), events });
+  return events;
+ }
  const dateSuffix = normalizedDate ? `?dates=${normalizedDate}`: '';
  const results = await Promise.allSettled(ESPN_LEAGUES.map((league) => SportsFinder.fetchLeague(league, dateSuffix)));
  const events: SportsEvent[] = [];
@@ -1773,12 +1800,13 @@ class IptvCatalogProvider implements StreamProvider {
   if (warm) {
    try {
     const sections = visibleLiveSections(JSON.parse(warm) as LiveSection[]);
-    if (await acquireWarmLock('live_sections', 300)) {
+    if (!RENDER_CACHE_ONLY && await acquireWarmLock('live_sections', 300)) {
      void getAllLiveSectionsFresh(warmKey).catch((e) => console.warn(`Background section rebuild failed: ${e}`));
     }
     return sections;
    } catch (e) { console.warn(`Invalid warm payload, rebuilding: ${e}`); }
   }
+  if (RENDER_CACHE_ONLY) return [];
   return getAllLiveSectionsFresh(warmKey);
 }
 
@@ -1975,6 +2003,7 @@ async function probeStream(url: string): Promise<void> {
 }
 
 function enqueueStreamProbe(url: string): void {
+ if (RENDER_CACHE_ONLY) return;
  if (!/^https?:\/\//i.test(url) || isStreamDead(url) || isStreamVerified(url) || queuedStreamProbes.has(url)) return;
  queuedStreamProbes.add(url);
  streamProbeQueue.push(url);
@@ -2006,6 +2035,7 @@ async function scanCatalogInBackground(): Promise<void> {
 }
 
 function visibleLiveSections(sections: LiveSection[]): LiveSection[] {
+ if (RENDER_CACHE_ONLY) return sections.filter((section) => section.streamManifestUrl && !isStreamDead(section.streamManifestUrl) && !isQuarantined(section.streamManifestUrl));
  for (const section of sections) enqueueStreamProbe(section.streamManifestUrl);
  return sections.filter((section) => isStreamVerified(section.streamManifestUrl));
 }
@@ -2426,6 +2456,32 @@ fastify.get('/api/v1/live-sections', async (request, reply) => {
 });
 
 // 3. Sports Events
+// Registered sports platforms exposed to Cloudflare discovery.
+fastify.get('/api/v1/sports/sources', async (_request, reply) => {
+  try {
+    const platforms = PLATFORMS.map((platform) => ({
+      name: platform.name,
+      base: platform.base,
+      path: platform.path,
+      pattern: platform.pattern.source,
+      generic: platform.generic,
+    }));
+
+    return reply.send({
+      status: 'success',
+      timestamp: new Date().toISOString(),
+      count: platforms.length,
+      platforms,
+    });
+  } catch (error) {
+    console.error('[SportsSources] Registry error:', error);
+    return reply.code(500).send({
+      status: 'error',
+      message: 'Unable to load sports source registry',
+    });
+  }
+});
+
 fastify.get('/api/v1/sports/events', async (request, reply) => {
  try {
  const { q, sport, league, state, date, limit, network, broadcaster } = request.query as { q?: string; sport?: string; league?: string; state?: 'live' | 'upcoming' | 'finished' | 'all'; date?: string; limit?: string; network?: string; broadcaster?: string };
@@ -2446,10 +2502,12 @@ fastify.get('/api/v1/sports/events', async (request, reply) => {
     memorySet(eventsMemKey, redisHit);
    } else {
     events = await SportsFinder.getEvents(date);
-    events = await SportsFinder.attachStreams(events);
-    const fresh = JSON.stringify(events);
-    memorySet(eventsMemKey, fresh);
-    void cacheSet(warmEventsKey, fresh, 30 * 60);
+    if (!RENDER_CACHE_ONLY) events = await SportsFinder.attachStreams(events);
+    if (events.length || !RENDER_CACHE_ONLY) {
+     const fresh = JSON.stringify(events);
+     memorySet(eventsMemKey, fresh);
+     void cacheSet(warmEventsKey, fresh, 30 * 60);
+    }
    }
   }
  } catch (error) {
@@ -2860,6 +2918,7 @@ fastify.get('/api/v1/diagnostics', async () => {
 // 6. BRUTAL FORCE ENDPOINT (Enhanced)
 fastify.get('/api/v1/brutal-scan', async (request, reply) => {
  try {
+ if (RENDER_CACHE_ONLY) return { status: 'success', source: 'redis', count: 0, data: [] };
  const { category, limit } = request.query as { category?: string; limit?: string };
  console.log('[BRUTAL] Starting brute force scan...');
  const catalog = await IptvCatalog.load();
@@ -3007,6 +3066,111 @@ fastify.get('/api/v1/epic-scan', async (request, reply) => {
 //     EpicSport streams off-Render and posts the healthy links here. Render
 //     only merges (cheap) and stamps epic:worker_ts so its own scrape cycle
 //     can stand down while the scout keeps the pool fresh.
+
+// Authorized sports-source ingestion. Separate from the EpicSport pool.
+fastify.post('/api/v1/sports/ingest', async (request, reply) => {
+  const secret = process.env.WORKER_SECRET || '';
+  if (!secret) {
+    return reply.code(503).send({
+      status: 'error',
+      message: 'Worker ingest not configured'
+    });
+  }
+
+  const provided = String(request.headers['x-worker-secret'] || '');
+  if (provided !== secret) {
+    return reply.code(401).send({ status: 'error', message: 'Unauthorized' });
+  }
+
+  const body = (request.body || {}) as {
+    entries?: Array<{
+      url?: string;
+      title?: string;
+      eventId?: string;
+      sport?: string;
+      league?: string;
+      source?: string;
+    }>;
+  };
+
+  const incoming = Array.isArray(body.entries) ? body.entries.slice(0, 50) : [];
+  const accepted: Array<{
+    id: string;
+    url: string;
+    title: string;
+    eventId: string;
+    sport: string;
+    league: string;
+    source: string;
+    status: string;
+    updatedAt: string;
+  }> = [];
+
+  for (const item of incoming) {
+    if (!item || typeof item.url !== 'string') continue;
+
+    let parsed: URL;
+    try {
+      parsed = new URL(item.url);
+    } catch {
+      continue;
+    }
+
+    if (parsed.protocol !== 'https:') continue;
+
+    const platform = findSportsPlatform(item.url);
+    if (!platform) continue;
+
+    // Registry membership does not grant permission to extract or relay streams.
+    // Only authorized public listings and broadcaster sources can be activated.
+    const record = {
+      id: Buffer.from(item.url).toString('base64url').slice(0, 80),
+      url: item.url,
+      title: String(item.title || 'Sports source').slice(0, 180),
+      eventId: String(item.eventId || '').slice(0, 120),
+      sport: String(item.sport || '').slice(0, 60),
+      league: String(item.league || '').slice(0, 100),
+      source: platform.name,
+      status: 'needs_authorization',
+      updatedAt: new Date().toISOString()
+    };
+
+    accepted.push(record);
+  }
+
+  const key = 'sports:source_registry:v1';
+  let existing: typeof accepted = [];
+
+  try {
+    const stored = await redis.get(key);
+    if (stored) {
+      const parsed = JSON.parse(stored);
+      if (Array.isArray(parsed)) existing = parsed;
+    }
+
+    const byUrl = new Map(existing.map((item) => [item.url, item]));
+    for (const item of accepted) byUrl.set(item.url, item);
+
+    const records = Array.from(byUrl.values()).slice(-500);
+    await redis.set(key, JSON.stringify(records), 'EX', 24 * 60 * 60);
+
+    return {
+      status: 'success',
+      received: incoming.length,
+      accepted: accepted.length,
+      stored: records.length,
+      expirySeconds: 86400,
+      message: 'Sources registered. Authorization is required before activation.'
+    };
+  } catch (error) {
+    request.log.error(error, 'Sports source ingestion failed');
+    return reply.code(500).send({
+      status: 'error',
+      message: 'Unable to store sports sources'
+    });
+  }
+});
+
 fastify.post('/api/v1/epic/ingest', async (request, reply) => {
   const secret = process.env.WORKER_SECRET || '';
   if (!secret) return reply.code(503).send({ status: 'error', message: 'Worker ingest not configured' });
@@ -3225,6 +3389,9 @@ const start = async () => {
     }, 10 * 60 * 1000).unref();
     console.log(`Keep-alive enabled: ${externalUrl}`);
   }
+ if (RENDER_CACHE_ONLY) {
+  console.log('[Mode] Render cache-only: Cloudflare owns catalog and sports discovery');
+ } else {
  getAllLiveSections().catch((error) => console.warn(`Cache warmup failed: ${error}`));
  SportsFinder.getEvents().catch((error) => console.warn(`Sports warmup failed: ${error}`));
  scanCatalogInBackground().catch((error) => console.warn(`Background stream scan failed: ${error}`));
@@ -3278,6 +3445,7 @@ const start = async () => {
  const doctorTimer = setInterval(() => { void runLinkDoctor(); }, DOCTOR_INTERVAL_MS);
  doctorTimer.unref();
  console.log(`Link Doctor armed: every ${Math.round(DOCTOR_INTERVAL_MS / 1000)}s`);
+ }
  } catch (err) {
  console.error(err);
  process.exit(1);
