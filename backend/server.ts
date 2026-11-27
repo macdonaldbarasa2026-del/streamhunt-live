@@ -24,7 +24,7 @@ const SECTION_CACHE_TTL = Number(process.env.SECTION_CACHE_TTL || 120);
 const FETCH_TIMEOUT_MS = Number(process.env.FETCH_TIMEOUT_MS || 60000);
 const MAX_PROXY_BYTES = Number(process.env.MAX_PROXY_BYTES || 25 * 1024 * 1024);
 const AGGRESSIVE_MODE = process.env.AGGRESSIVE_MODE === 'true';
-// Render serves shared Redis snapshots; Cloudflare workers own discovery and refresh scraping.
+// Render serves scout data from process memory; Cloudflare workers own discovery and refresh scraping.
 const RENDER_CACHE_ONLY = Boolean(process.env.RENDER_EXTERNAL_URL);
 // EpicSport/livetv match-discovery cap per scan cycle. Youcine-class coverage
 // needs every match page, not a 12-page slice (env-tunable for small instances).
@@ -39,7 +39,8 @@ let proxyInflight = 0;
 const FRONTEND_DIR = path.join(__dirname, '..', 'frontend');
 
 // --- REDIS ---
-const redis = new Redis(process.env.REDIS_URL || 'redis://localhost:6379', {
+const redis = new Redis(RENDER_CACHE_ONLY ? 'redis://127.0.0.1:6379' : (process.env.REDIS_URL || 'redis://localhost:6379'), {
+ lazyConnect: true,
  enableOfflineQueue: false,
  maxRetriesPerRequest: 1,
  connectTimeout: 3000,
@@ -49,6 +50,9 @@ let redisReady = false;
 redis.on('ready', () => { redisReady = true; console.log('[Redis] Connected'); });
 redis.on('close', () => { redisReady = false; });
 redis.on('error', (error) => console.log(`[Redis] Error: ${error.message}`));
+// Render's Cloudflare-fed mode must not contact Redis. It keeps the scout pool
+// in memory and relies on the scheduled worker to refresh it after restarts.
+if (RENDER_CACHE_ONLY) redis.disconnect();
 
 // --- HELPERS ---
 async function cacheGet(key: string): Promise<string | null> {
@@ -771,14 +775,16 @@ type EpicPoolEntry = PlaylistEntry & { seen?: number };
 const EPIC_POOL_KEY = 'epic:pool';
 const EPIC_POOL_MAX = 200;
 const EPIC_STALE_MS = 15 * 60 * 1000;
+let epicPoolMemory: EpicPoolEntry[] = [];
 
 class EpicPool {
  static async load(): Promise<EpicPoolEntry[]> {
   try {
    const raw = await cacheGet(EPIC_POOL_KEY);
    const parsed = raw ? JSON.parse(raw) : [];
-   return Array.isArray(parsed) ? parsed as EpicPoolEntry[] : [];
-  } catch { return []; }
+   if (Array.isArray(parsed) && parsed.length) epicPoolMemory = parsed as EpicPoolEntry[];
+   return epicPoolMemory;
+  } catch { return epicPoolMemory; }
  }
 
  // Newest-first slice for consumers.
@@ -807,6 +813,7 @@ class EpicPool {
    for (const e of list) if (!e.seen || now - (e.seen || 0) > EPIC_STALE_MS) e.seen = now;
   }
  list = trimEpicPool(list, now);
+ epicPoolMemory = list;
  await cacheSet(EPIC_POOL_KEY, JSON.stringify(list), 7 * 24 * 3600);
  return list.length;
  }
@@ -819,6 +826,7 @@ class EpicPool {
   for (const entry of await this.load()) if (entry.url) map.set(entry.url, entry);
   for (const entry of entries) if (entry.url) map.set(entry.url, { ...entry, seen: now });
   const list = trimEpicPool([...map.values()], now);
+  epicPoolMemory = list;
   await cacheSet(EPIC_POOL_KEY, JSON.stringify(list), 7 * 24 * 3600);
   return list.length;
  }
@@ -826,6 +834,7 @@ class EpicPool {
  // Drop a confirmed-dead URL from the pool immediately.
  static async remove(url: string): Promise<void> {
   const list = (await this.load()).filter((entry) => entry.url !== url);
+  epicPoolMemory = list;
   await cacheSet(EPIC_POOL_KEY, JSON.stringify(list), 7 * 24 * 3600);
  }
 }
@@ -3390,7 +3399,7 @@ const start = async () => {
     console.log(`Keep-alive enabled: ${externalUrl}`);
   }
  if (RENDER_CACHE_ONLY) {
-  console.log('[Mode] Render cache-only: Cloudflare owns catalog and sports discovery');
+  console.log('[Mode] Render memory cache-only: Cloudflare owns discovery and refresh scraping; Redis disabled');
  } else {
  getAllLiveSections().catch((error) => console.warn(`Cache warmup failed: ${error}`));
  SportsFinder.getEvents().catch((error) => console.warn(`Sports warmup failed: ${error}`));
