@@ -1,5 +1,5 @@
 name = "streamhunt-edge"
-main = "src/index.js"
+main = "src/worker.js"
 compatibility_date = "2026-11-01"
 
 # Keep-warm floor: refresh edge KV copies of shell + catalog APIs.
@@ -8,7 +8,7 @@ compatibility_date = "2026-11-01"
 crons = ["*/15 * * * *"]
 
 [vars]
-ORIGIN = "https://streamhuntapp.onrender.com"
+ORIGIN = "https://streamhuntapp-ecmc.onrender.com"
 
 [[kv_namespaces]]
 binding = "CACHE"
