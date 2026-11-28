@@ -3392,6 +3392,8 @@ const start = async () => {
  if (require.main !== module) return;
  try {
  TcpSocketEngine.start().catch((e) => console.warn(`[TCP] Engine skipped: ${e}`));
+  // Always connect to Upstash Redis at startup (lazyConnect=true requires explicit connect).
+  redis.connect().catch((e) => console.warn(`[Redis] Initial connect failed: ${e}`));
  await fastify.listen({ port: PORT, host: '0.0.0.0' });
  console.log(`StreamHunt v5+ (TCP + Brutal) aggregation backend running`);
   console.log(`HTTP: ${PORT}, TCP: ${TCP_PORT}`);
@@ -3404,7 +3406,18 @@ const start = async () => {
     console.log(`Keep-alive enabled: ${externalUrl}`);
   }
  if (RENDER_CACHE_ONLY) {
-  console.log('[Mode] Render memory cache-only: Cloudflare owns discovery and refresh scraping; Redis disabled');
+  // CF scout owns scraping. Render reads Upstash for warm cache (catalog + epic pool).
+  console.log('[Mode] Render cache-read + CF scout: loading catalog & pool from Upstash Redis...');
+  getAllLiveSections().catch((error) => console.warn(`Cache warmup failed: ${error}`));
+  SportsFinder.getEvents().catch((error) => console.warn(`Sports warmup failed: ${error}`));
+  const poolRefresh = setInterval(() => {
+   EpicPool.load().catch((e) => console.warn(`[EPIC] Pool refresh failed: ${e}`));
+  }, 5 * 60 * 1000);
+  poolRefresh.unref();
+  void runLinkDoctor();
+  const doctorTimer2 = setInterval(() => { void runLinkDoctor(); }, DOCTOR_INTERVAL_MS);
+  doctorTimer2.unref();
+  console.log('[Mode] RENDER_CACHE_ONLY — scraping disabled, Redis reads active');
  } else {
  getAllLiveSections().catch((error) => console.warn(`Cache warmup failed: ${error}`));
  SportsFinder.getEvents().catch((error) => console.warn(`Sports warmup failed: ${error}`));
