@@ -25,6 +25,8 @@ const FETCH_TIMEOUT_MS = Number(process.env.FETCH_TIMEOUT_MS || 60000);
 const MAX_PROXY_BYTES = Number(process.env.MAX_PROXY_BYTES || 25 * 1024 * 1024);
 const AGGRESSIVE_MODE = process.env.AGGRESSIVE_MODE === 'true';
 // Render serves scout data from process memory; Cloudflare workers own discovery and refresh scraping.
+// RENDER_CACHE_ONLY: skip heavy CPU scraping (catalog M3U fetch, EpicSport page crawl)
+// when running on Render. Redis (Upstash) is ALWAYS used for warm cache & epic pool.
 const RENDER_CACHE_ONLY = Boolean(process.env.RENDER_EXTERNAL_URL);
 // EpicSport/livetv match-discovery cap per scan cycle. Youcine-class coverage
 // needs every match page, not a 12-page slice (env-tunable for small instances).
@@ -39,20 +41,19 @@ let proxyInflight = 0;
 const FRONTEND_DIR = path.join(__dirname, '..', 'frontend');
 
 // --- REDIS ---
-const redis = new Redis(RENDER_CACHE_ONLY ? 'redis://127.0.0.1:6379' : (process.env.REDIS_URL || 'redis://localhost:6379'), {
+// Always connect to Upstash (REDIS_URL) — this is the shared warm cache and epic pool store.
+// RENDER_CACHE_ONLY only disables CPU-heavy scraping, NOT Redis access.
+const redis = new Redis(process.env.REDIS_URL || 'redis://localhost:6379', {
  lazyConnect: true,
  enableOfflineQueue: false,
  maxRetriesPerRequest: 1,
- connectTimeout: 3000,
- retryStrategy: (times) => Math.min(times * 500, 5000)
+ connectTimeout: 5000,
+ retryStrategy: (times) => Math.min(times * 500, 8000)
 });
 let redisReady = false;
 redis.on('ready', () => { redisReady = true; console.log('[Redis] Connected'); });
 redis.on('close', () => { redisReady = false; });
 redis.on('error', (error) => console.log(`[Redis] Error: ${error.message}`));
-// Render's Cloudflare-fed mode must not contact Redis. It keeps the scout pool
-// in memory and relies on the scheduled worker to refresh it after restarts.
-if (RENDER_CACHE_ONLY) redis.disconnect();
 
 // --- HELPERS ---
 async function cacheGet(key: string): Promise<string | null> {
