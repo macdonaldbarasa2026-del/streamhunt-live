@@ -2497,7 +2497,7 @@ fastify.get('/api/v1/sports/events', async (request, reply) => {
     memorySet(eventsMemKey, redisHit);
    } else {
     events = await SportsFinder.getEvents(date);
-    if (!RENDER_CACHE_ONLY) events = await SportsFinder.attachStreams(events);
+    events = await SportsFinder.attachStreams(events);
     if (events.length || !RENDER_CACHE_ONLY) {
      const fresh = JSON.stringify(events);
      memorySet(eventsMemKey, fresh);
