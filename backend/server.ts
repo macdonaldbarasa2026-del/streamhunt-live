@@ -1093,7 +1093,7 @@ class ScrapeEngine {
  static async fetchPlaylist(url: string, ttlMs = CATALOG_TTL_MS): Promise<PlaylistEntry[]> {
  const cached = this.playlistCache.get(url);
  if (cached && Date.now() - cached.at < ttlMs) return cached.entries;
- if (RENDER_CACHE_ONLY) return cached?.entries ?? [];
+ // RENDER_CACHE_ONLY does NOT block m3u playlist fetches — only JS page scraping.
  try {
  const response = await fetch(url, {
  headers: { 'User-Agent': 'StreamHunt/2.0' },
@@ -1143,22 +1143,7 @@ class IptvCatalog {
  }
 
  private static async build(): Promise<Catalog> {
- if (RENDER_CACHE_ONLY) {
-  const raw = await cacheGet(`live_sections_v6_categories_${STREAMS_PER_CATEGORY}`)
-    || await cacheGet(`warm:live_sections_v6_${STREAMS_PER_CATEGORY}`);
-  const sections = raw ? JSON.parse(raw) as LiveSection[] : [];
-  const byCategory: Catalog = { TV: [], SPORTS: [], MUSIC: [], MOVIES: [], SERIES: [], KIDS: [], NEWS: [], DOCS: [] };
-  const byCountry: CountryCatalog = {};
-  for (const section of sections) {
-   if (!section.streamManifestUrl) continue;
-   const entry: PlaylistEntry = { url: section.streamManifestUrl, title: section.title || '', logo: section.thumbnailUrl || '', group: section.category || 'TV', country: section.country || '', tvgId: '', userAgent: section.userAgent || '', referer: section.referer || '' };
-   const category = section.category || 'TV';
-   if (byCategory[category]) byCategory[category].push(entry);
-   if (entry.country && /^[a-z]{2}$/i.test(entry.country)) (byCountry[entry.country.toLowerCase()] ||= []).push(entry);
-  }
-  this.snapshot = { at: Date.now(), byCategory, byCountry };
-  return byCategory;
- }
+ // Always fetch the iptv-org m3u catalog — simple HTTP GET, not heavy JS scraping.
  let entries = await ScrapeEngine.fetchPlaylist('https://iptv-org.github.io/iptv/index.m3u', CATALOG_TTL_MS);
  if (!entries.length) {
  console.warn('Primary catalog unavailable, falling back to category playlists');
@@ -1634,8 +1619,8 @@ class SportsFinder {
  if (RENDER_CACHE_ONLY) {
   const raw = await cacheGet(`warm:sports_events:${cacheKey}`);
   const events = raw ? JSON.parse(raw) as SportsEvent[] : [];
-  if (events.length) this.cache.set(cacheKey, { at: Date.now(), events });
-  return events;
+  if (events.length) { this.cache.set(cacheKey, { at: Date.now(), events }); return events; }
+  // No cached sports data — fall through to ESPN API fetch (simple HTTP, not JS scraping).
  }
  const dateSuffix = normalizedDate ? `?dates=${normalizedDate}`: '';
  const results = await Promise.allSettled(ESPN_LEAGUES.map((league) => SportsFinder.fetchLeague(league, dateSuffix)));
@@ -1810,13 +1795,13 @@ class IptvCatalogProvider implements StreamProvider {
   if (warm) {
    try {
     const sections = visibleLiveSections(JSON.parse(warm) as LiveSection[]);
-    if (!RENDER_CACHE_ONLY && await acquireWarmLock('live_sections', 300)) {
+    if (await acquireWarmLock('live_sections', 300)) {
      void getAllLiveSectionsFresh(warmKey).catch((e) => console.warn(`Background section rebuild failed: ${e}`));
     }
     return sections;
    } catch (e) { console.warn(`Invalid warm payload, rebuilding: ${e}`); }
   }
-  if (RENDER_CACHE_ONLY) return [];
+  // No warm cache found — build fresh from iptv-org m3u (simple HTTP, allowed on Render).
   return getAllLiveSectionsFresh(warmKey);
 }
 
