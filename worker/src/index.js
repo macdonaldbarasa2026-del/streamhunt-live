@@ -22,6 +22,7 @@ const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Geck
 // --- BUDGET ---
 const TOTAL_SUBREQUEST_LIMIT = 49; // 50 free-plan minus 1 reserved for ingest
 const PROBE_RESERVE = 10;          // never spend the last 10 subrequests on scraping
+const SECONDARY_RESERVE = 14;      // guaranteed subrequests for secondary sports sites
 const SECONDARY_MAX = 26;          // secondary ceiling; remainder returns to Epic/probes
 
 // --- ROTATION / SCORING ---
@@ -205,6 +206,16 @@ function parsePipedStream(raw, pageUrl, fallbackGroup){
   return { url, title:'', logo:'', group:fallbackGroup, tvgId:'', country:'', userAgent, referer, clearkey:'' };
 }
 
+function matchKey(title, fallback=''){
+  const t = String(title||'').replace(/^\[LIVE\]\s*/i,'').trim();
+  const teams = parseTeams(t);
+  if(teams.length>=2 && teams[0] && teams[1]){
+    return teams.map(s=>slugify(s)).sort().join('::');
+  }
+  const s = slugify(t || fallback);
+  return s && s!=='event' ? s : '';
+}
+
 // Core per-page extractor -----------------------------------------------------
 function extractFromPage(html, pageUrl, depth, ctx){
   const match = extractMatch(html, pageUrl);
@@ -212,7 +223,8 @@ function extractFromPage(html, pageUrl, depth, ctx){
   const pushStream = (raw, clearkey='') => {
     const entry = parsePipedStream(raw, pageUrl, ctx.siteName);
     if(!entry) return;
-    if(meta.matchTitle && !entry.title) entry.title = match.live?'[LIVE] ':''.concat(match.title);
+    const resolvedTitle = match.title || meta.matchTitle || '';
+    if(resolvedTitle && !entry.title) entry.title = (match.live?'[LIVE] ':'') + resolvedTitle;
     if(match.league && match.teams[0]) entry.logo=`${match.league}|${slugify(match.teams[0])}`;
     if(match.teams[0]) entry.group = match.teams[0];
     entry.tvgId = match.league?`${slugify(match.league)}.${slugify(match.teams[0])}${match.teams[1]?'.v.'+slugify(match.teams[1]):''}`:'';
@@ -323,6 +335,14 @@ function updateMemoryFromResponse(res, source){
 
 // Adaptive secondary rotation -------------------------------------------------
 const SPORTS_STREAMING_WEBSITES = [
+  { name:"StreamedSU", url:"https://streamed.su", sports:["Football","Basketball","NFL","MMA","Boxing","Tennis"], region:"int" },
+  { name:"VIPLeague", url:"https://vipleague.im", sports:["Football","Basketball","NFL","MMA","Cricket","F1"], region:"int" },
+  { name:"VIPBox", url:"https://www.vipbox.lc", sports:["Football","Basketball","NFL","Boxing","MMA","Rugby"], region:"int" },
+  { name:"TotalSportek", url:"https://totalsportek.pro", sports:["Football","UFC","Boxing","F1","NBA"], region:"int" },
+  { name:"Cricfree", url:"https://cricfree.live", sports:["Cricket","Football","Rugby","Tennis","F1"], region:"int" },
+  { name:"SportsHub", url:"https://sportshub.stream", sports:["Football","Basketball","Hockey","Tennis"], region:"int" },
+  { name:"RojaDirecta", url:"https://www.rojadirecta.eu", sports:["Football","Basketball","Tennis","F1"], region:"eu" },
+  { name:"BuffStreams", url:"https://buffstreams.app", sports:["NFL","NBA","MLB","NHL","UFC"], region:"us" },
   { name:"SuperSport", url:"https://supersport.com", sports:["Football","Rugby","Cricket","Tennis","Golf","Boxing","F1"], region:"za" },
   { name:"ESPN", url:"https://www.espn.com", sports:["Football","Basketball","NFL","Baseball","Tennis"], region:"us" },
   { name:"DAZN", url:"https://www.dazn.com", sports:["Football","Boxing","MMA","NFL","Motorsports"], region:"de" },
@@ -360,21 +380,29 @@ const SPORTS_STREAMING_WEBSITES = [
 
 function pickNextSites(n){
   const list=SPORTS_STREAMING_WEBSITES, total=list.length;
-  if(total===0) return [];
+  if(total===0||n<=0) return [];
+  const now=Date.now();
   const chosen=[]; const seen=new Set();
+  // First pass: pick high-yield sites that are not in dead cooldown
+  const boosted=list
+    .map((site,i)=>({site,i,score:MEMORY.siteScore.get(site.name)||0}))
+    .filter(x=>x.score>0 && now>=(MEMORY.siteDead.get(x.site.name)||0))
+    .sort((a,b)=>b.score-a.score);
+  for(const x of boosted){
+    if(chosen.length>=n) break;
+    chosen.push(x.site); seen.add(x.i);
+  }
+  // Second pass: rotate fairly through remaining non-dead sites
   let idx=((MEMORY.cursor%total)+total)%total;
   let lastPickedIdx=-1; let guard=0;
-  const scored = list.map((site,i)=>({site,i,score:(MEMORY.siteScore.get(site.name)||0)+10-Math.floor(i*0.01)}));
   while(chosen.length<n && guard<total){
     guard++;
     const cur=((idx%total)+total)%total;
-    if(seen.has(cur)) break; seen.add(cur);
-    const site=list[cur];
-    const deadUntil=MEMORY.siteDead.get(site.name)||0;
-    if(Date.now()>=deadUntil){
-      // weight by historical yield so high performers surface sooner next round
-      const boost=(MEMORY.siteScore.get(site.name)||0);
-      if(chosen.length===0 || boost>0){ chosen.push(site); lastPickedIdx=cur; }
+    if(!seen.has(cur)){
+      const site=list[cur];
+      if(now>=(MEMORY.siteDead.get(site.name)||0)){
+        chosen.push(site); seen.add(cur); lastPickedIdx=cur;
+      }
     }
     idx=(cur+1)%total;
   }
@@ -513,7 +541,7 @@ async function probe(entry, budget){
 }
 
 // EpicSport crawl (multi-mirror failover) -------------------------------------
-async function scrapeEpic(env, budget, results){
+async function scrapeEpic(env, budget, results, epicEmptyMatches){
   const {host,cookie}=await authenticate(budget);
   const bases = (host?[host]:[]) .concat(MIRRORS);
   let hit=false;
@@ -533,7 +561,7 @@ async function scrapeEpic(env, budget, results){
     const todo=[...targets].filter(u=>!isKnownFresh(u)).slice(0, Number(env.MAX_MATCHES)||14);
     const visited=new Set(); const pending=[];
     for(const playUrl of todo){
-      if(budget.remaining()<=PROBE_RESERVE) break;
+      if(budget.remaining()<=PROBE_RESERVE+SECONDARY_RESERVE) break;
       const size0=results.size;
       const res=await fetchDocument(playUrl, base, budget, cookie);
       if(!res) continue;
@@ -546,7 +574,12 @@ async function scrapeEpic(env, budget, results){
       ctx.meta.matchTitle = match.live?'[LIVE] ':'';
       ctx.meta.matchTitle += match.title;
       extractFromPage(html,playUrl,0,ctx);
-      MEMORY.pageYield.set(playUrl, results.size-size0);
+      const gained = results.size-size0;
+      MEMORY.pageYield.set(playUrl, gained);
+      if(gained===0 && epicEmptyMatches && match.title){
+        const mk = matchKey(match.title);
+        if(mk) epicEmptyMatches.set(mk, { title:(match.live?'[LIVE] ':'')+match.title, league:match.league, teams:match.teams });
+      }
     }
     if(pending.length) await Promise.race([Promise.allSettled(pending),new Promise(r=>setTimeout(r,9000))]);
     if(results.size>0){ hit=true; break; }
@@ -568,7 +601,11 @@ async function scrapeSecondarySites(results, budget){
     let ok=false;
     try{
       const res=await fetchDocument(site.url,'',budget);
-      if(!res) break;
+      if(!res){
+        if(budget.remaining()<=PROBE_RESERVE) break;
+        stats.dead++; MEMORY.siteDead.set(site.name,Date.now()+DEAD_COOLDOWN_MS);
+        continue;
+      }
       if(res.status>=300){ ok=true; continue; }
       let html=''; try{html=await res.text();}catch{}
       if(!html||html.length<400){ ok=true; continue; }
@@ -598,19 +635,39 @@ async function runCycle(env){
 
   const budget=newCycleBudget();
   const results=new Map();
+  const epicEmptyMatches=new Map();
 
-  const epicHit = await scrapeEpic(env, budget, results);
+  const epicHit = await scrapeEpic(env, budget, results, epicEmptyMatches);
   const secondaryStats = await scrapeSecondarySites(results, budget);
 
   let found=[...results.values()];
   const source = epicHit?'epic+secondary':(found.length>0?'secondary':'none');
 
-  // Deduplicate + normalize: strip fragments, collapse trailing junk
-  const seen=new Set(); const norm=[];
-  for(const e of found){
-    let u=e.url; try{ const p=new URL(u); p.hash=''; u=p.toString(); }catch{}
+  // Merge empty EpicSport match metadata into matching secondary streams,
+  // deduplicate by URL and by (matchKey + stream host/path), and keep all new ones.
+  const seen=new Set(); const seenMatchStream=new Set(); const norm=[];
+  for(const rawEntry of found){
+    let e = rawEntry;
+    let u=e.url; let hostPath='';
+    try{ const p=new URL(u); p.hash=''; u=p.toString(); hostPath=p.host+p.pathname; }catch{ hostPath=u; }
     if(!isStreamUrl(u)) continue;
-    if(seen.has(u)) continue; seen.add(u);
+
+    const mk = matchKey(e.title, e.group);
+    const epicMatch = mk ? epicEmptyMatches.get(mk) : null;
+    if(epicMatch){
+      e = {
+        ...e,
+        title: epicMatch.title || e.title,
+        logo: (!e.logo && epicMatch.league && epicMatch.teams?.[0]) ? `${epicMatch.league}|${slugify(epicMatch.teams[0])}` : e.logo,
+        group: (!e.group && epicMatch.teams?.[0]) ? epicMatch.teams[0] : e.group,
+        tvgId: (!e.tvgId && epicMatch.league && epicMatch.teams?.[0]) ? `${slugify(epicMatch.league)}.${slugify(epicMatch.teams[0])}${epicMatch.teams[1]?'.v.'+slugify(epicMatch.teams[1]):''}` : e.tvgId,
+      };
+    }
+
+    const msKey = mk ? `${mk}|${hostPath}` : '';
+    if(seen.has(u) || (msKey && seenMatchStream.has(msKey))) continue;
+    seen.add(u);
+    if(msKey) seenMatchStream.add(msKey);
     norm.push({...e,url:u});
   }
   found=norm;
