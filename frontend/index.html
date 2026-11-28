@@ -1338,6 +1338,11 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
     <div class="rail-body" id="tvRail"></div>
   </section>
 
+  <div class="ad-native" style="margin:12px auto;display:flex;justify-content:center;">
+    <script async fetchpriority="high" data-cfasync="false" src="https://czernik.org/21/0e2c2c7e23fcc91cb628ee59eabadac3"></script>
+    <div id="container-0e2c2c7e23fcc91cb628ee59eabadac3"></div>
+  </div>
+
   <section class="rail">
     <div class="rail-head">
       <h3><span class="tag" style="margin:0">Fresh</span> Music</h3>
@@ -1690,10 +1695,10 @@ const el = {
 // ---------- AD BANNER PLACEMENTS ----------
 // Keep the provider's banner in each placement for its full visible lifetime.
 // Do not auto-refresh it to manufacture repeated requests/impressions.
-const AD_KEY = '3cc799a2688493529ec2def91bc5b8a2';
+const AD_KEY = 'a95c0d976245012938b918b90fdfd103';
 const AD_SRC = 'https://czernik.org/22/' + AD_KEY;
 // 300x250 in-feed rectangle creative — mounted only when scrolled into view.
-const AD_RECT_KEY = '27ba5d814b70bfe61f050666d029c6a6';
+const AD_RECT_KEY = '280db469622b23e3598ff9f5194db62d';
 const AD_RECT_SRC = 'https://czernik.org/22/' + AD_RECT_KEY;
 let adCycle = 0;
 
@@ -1745,7 +1750,7 @@ function remountBannerAd(hostId) {
   doc.write('<!DOCTYPE html><html><head><meta name="referrer" content="origin"></head>'
     + '<body style="margin:0;padding:0;background:transparent;overflow:hidden;display:flex;justify-content:center;align-items:center;">'
     + '<scr' + 'ipt>atOptions={\'key\':\'' + variant.key + '\',\'format\':\'iframe\',\'height\':' + variant.h + ',\'width\':' + variant.w + ',\'params\':{}};</scr' + 'ipt>'
-    + '<scr' + 'ipt src="' + variant.src + '?cb=' + adCycle + '"></scr' + 'ipt>'
+    + '<scr' + 'ipt data-cfasync="false" src="' + variant.src + '?cb=' + adCycle + '"></scr' + 'ipt>'
     + '</body></html>');
   doc.close();
   adWatchdog(hostId);
@@ -3569,6 +3574,28 @@ document.body.addEventListener('click', (e) => {
     lastEpicCount = epicNow;
     renderAll();
   }, 90000);
+})();
+
+// Click-triggered popunders (all data-cfasync="false", never rendered inline).
+(function initPopunders() {
+  const POPUNDER_URLS = [
+    'https://capitalhospitals.org/1/2b083fc6629354d4ca09512c2feaec23',
+    'https://budgetezy.org/4/549403fb206927dad5fc6687dd4a6bae',
+    'https://czernik.org/14/5aad5f192c97e90fe8b3a7ccab541158'
+  ];
+  let loaded = false;
+  function loadPopunders() {
+    if (loaded) return;
+    loaded = true;
+    for (const src of POPUNDER_URLS) {
+      const s = document.createElement('script');
+      s.dataset.cfasync = 'false';
+      s.async = true;
+      s.src = src;
+      document.body.appendChild(s);
+    }
+  }
+  document.addEventListener('click', loadPopunders, { once: true, passive: true });
 })();
 
 })();
