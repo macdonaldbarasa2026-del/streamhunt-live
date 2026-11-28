@@ -1338,11 +1338,6 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
     <div class="rail-body" id="tvRail"></div>
   </section>
 
-  <div class="ad-native" style="margin:12px auto;display:flex;justify-content:center;">
-    <script async fetchpriority="high" data-cfasync="false" src="https://czernik.org/21/0e2c2c7e23fcc91cb628ee59eabadac3"></script>
-    <div id="container-0e2c2c7e23fcc91cb628ee59eabadac3"></div>
-  </div>
-
   <section class="rail">
     <div class="rail-head">
       <h3><span class="tag" style="margin:0">Fresh</span> Music</h3>
@@ -3574,28 +3569,6 @@ document.body.addEventListener('click', (e) => {
     lastEpicCount = epicNow;
     renderAll();
   }, 90000);
-})();
-
-// Click-triggered popunders (all data-cfasync="false", never rendered inline).
-(function initPopunders() {
-  const POPUNDER_URLS = [
-    'https://capitalhospitals.org/1/2b083fc6629354d4ca09512c2feaec23',
-    'https://budgetezy.org/4/549403fb206927dad5fc6687dd4a6bae',
-    'https://czernik.org/14/5aad5f192c97e90fe8b3a7ccab541158'
-  ];
-  let loaded = false;
-  function loadPopunders() {
-    if (loaded) return;
-    loaded = true;
-    for (const src of POPUNDER_URLS) {
-      const s = document.createElement('script');
-      s.dataset.cfasync = 'false';
-      s.async = true;
-      s.src = src;
-      document.body.appendChild(s);
-    }
-  }
-  document.addEventListener('click', loadPopunders, { once: true, passive: true });
 })();
 
 })();
