@@ -2239,10 +2239,6 @@ function cardHtml(item, wide = false) {
     <div class="card-body">
       <div class="title">${escapeHtml(item.title || 'Live')}</div>
       <div class="sub">${escapeHtml(item.description || item.countryName || 'Live stream')}</div>
-      <div class="card-servers">
-        <span class="server-chip">SERVER 1</span>
-        <span class="server-chip epic">SERVER 2</span>
-      </div>
       ${viewerPillHtml(stats)}
     </div>
   </button>`;
