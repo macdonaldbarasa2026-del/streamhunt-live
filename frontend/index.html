@@ -2190,6 +2190,36 @@ function getStreamStats(key, opts = {}) {
   return { viewers, formatted: formatViewerCount(viewers), label, isHot };
 }
 
+function viewerPillHtml(stats) {
+  return `<span class="viewer-pill${stats.isHot ? ' hot' : ''}" data-vcount="${stats.viewers}" data-vbase="${stats.viewers}" data-vlabel="${stats.label}"><i class="v-dot"></i><span class="v-text">${escapeHtml(stats.formatted)} ${stats.label}</span></span>`;
+}
+
+function stepViewerCount(current, base) {
+  const span = current < 1000 ? 9 : current < 20000 ? 160 : 750;
+  const delta = Math.round((Math.random() * 2 - 0.96) * span) || (Math.random() < 0.5 ? -1 : 1);
+  const min = Math.max(85, Math.round(base * 0.88));
+  const max = Math.round(base * 1.15);
+  return Math.min(max, Math.max(min, current + delta));
+}
+
+// Live viewer-count ticker: gently moves card counts up and down in place
+// without re-rendering the DOM so streams feel active and organic.
+setInterval(() => {
+  if (document.hidden) return;
+  const pills = document.querySelectorAll('.viewer-pill[data-vcount]');
+  for (const pill of pills) {
+    if (Math.random() > 0.45) continue;
+    const current = Number(pill.dataset.vcount);
+    const base = Number(pill.dataset.vbase) || current;
+    const label = pill.dataset.vlabel || 'watching';
+    if (!Number.isFinite(current)) continue;
+    const next = stepViewerCount(current, base);
+    pill.dataset.vcount = String(next);
+    const textEl = pill.querySelector('.v-text');
+    if (textEl) textEl.textContent = `${formatViewerCount(next)} ${label}`;
+  }
+}, 3200);
+
 function cardHtml(item, wide = false) {
   const decrypted = /decrypt|clearkey/i.test(item.description || '');
   const isEpic = /empire-epic/i.test(item.id || '') || decrypted;
@@ -2208,7 +2238,7 @@ function cardHtml(item, wide = false) {
     <div class="card-body">
       <div class="title">${escapeHtml(item.title || 'Live')}</div>
       <div class="sub">${escapeHtml(item.description || item.countryName || 'Live stream')}</div>
-      <span class="viewer-pill${stats.isHot ? ' hot' : ''}"><i class="v-dot"></i>${escapeHtml(stats.formatted)} ${stats.label}</span>
+      ${viewerPillHtml(stats)}
     </div>
   </button>`;
 }
@@ -2283,7 +2313,7 @@ function matchCard(match) {
     </div>
     <div class="match-footer">
       ${serverRow}
-      <span class="viewer-pill${stats.isHot ? ' hot' : ''}"><i class="v-dot"></i>${escapeHtml(stats.formatted)} ${stats.label}</span>
+      ${viewerPillHtml(stats)}
     </div>
   </button>`;
 }
@@ -2493,17 +2523,17 @@ function renderHome() {
     <button class="feature-card" type="button" data-feature-view="sports" aria-label="Explore live sports">
       <img class="feature-cover" src="/images/football-player.jpg" alt="" loading="lazy">
       <span class="feature-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
-      <span class="feature-content"><span class="feature-kicker">MATCHDAY</span><strong>Sports, live</strong><small>${matches.length ? `${matches.length} fixtures to explore` : 'Find live matches and sports channels'}</small><span class="viewer-pill${sportsStats.isHot ? ' hot' : ''}"><i class="v-dot"></i>${escapeHtml(sportsStats.formatted)} watching</span></span>
+      <span class="feature-content"><span class="feature-kicker">MATCHDAY</span><strong>Sports, live</strong><small>${matches.length ? `${matches.length} fixtures to explore` : 'Find live matches and sports channels'}</small>${viewerPillHtml(sportsStats)}</span>
     </button>
     <button class="feature-card feature-card-tv" type="button" data-feature-view="tv" aria-label="Explore TV channels">
       <span class="channel-art" aria-hidden="true">${channelLogos}</span>
       <span class="feature-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
-      <span class="feature-content"><span class="feature-kicker">AROUND THE WORLD</span><strong>TV channels</strong><small>${state.empire.TV.length ? `${state.empire.TV.length.toLocaleString()} channels to browse` : 'News, shows and more'}</small><span class="viewer-pill${tvStats.isHot ? ' hot' : ''}"><i class="v-dot"></i>${escapeHtml(tvStats.formatted)} watching</span></span>
+      <span class="feature-content"><span class="feature-kicker">AROUND THE WORLD</span><strong>TV channels</strong><small>${state.empire.TV.length ? `${state.empire.TV.length.toLocaleString()} channels to browse` : 'News, shows and more'}</small>${viewerPillHtml(tvStats)}</span>
     </button>
     <button class="feature-card" type="button" data-feature-view="music" aria-label="Explore music channels">
       <img class="feature-cover" src="/images/concert.jpg" alt="" loading="lazy">
       <span class="feature-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
-      <span class="feature-content"><span class="feature-kicker">SOUND ON</span><strong>Music, nonstop</strong><small>${state.empire.MUSIC.length ? `${state.empire.MUSIC.length.toLocaleString()} music channels` : 'Discover music from around the world'}</small><span class="viewer-pill${musicStats.isHot ? ' hot' : ''}"><i class="v-dot"></i>${escapeHtml(musicStats.formatted)} watching</span></span>
+      <span class="feature-content"><span class="feature-kicker">SOUND ON</span><strong>Music, nonstop</strong><small>${state.empire.MUSIC.length ? `${state.empire.MUSIC.length.toLocaleString()} music channels` : 'Discover music from around the world'}</small>${viewerPillHtml(musicStats)}</span>
     </button>`;
 
   el.matchRail.innerHTML = matches.length
@@ -3311,12 +3341,20 @@ function activateModal() {
   if (closeBtn) setTimeout(() => closeBtn.focus({ preventScroll: true }), 80);
 }
 
-function updateModalViewers() {
+function updateModalViewers(tick = false) {
   const wrap = document.getElementById('modalViewers');
   const textEl = document.getElementById('modalViewersText');
   if (!wrap || !textEl || !state.activeViewerKey) return;
-  const stats = getStreamStats(state.activeViewerKey, state.activeViewerOpts || {});
-  textEl.textContent = `${stats.formatted} ${stats.label} now${stats.isHot ? ' • HOT' : ''}`;
+  if (!tick || !state.activeViewerCount) {
+    const stats = getStreamStats(state.activeViewerKey, state.activeViewerOpts || {});
+    state.activeViewerBase = stats.viewers;
+    state.activeViewerCount = stats.viewers;
+    state.activeViewerLabel = stats.label;
+    state.activeViewerHot = stats.isHot;
+  } else {
+    state.activeViewerCount = stepViewerCount(state.activeViewerCount, state.activeViewerBase || state.activeViewerCount);
+  }
+  textEl.textContent = `${formatViewerCount(state.activeViewerCount)} ${state.activeViewerLabel || 'watching'} now${state.activeViewerHot ? ' • HOT' : ''}`;
   wrap.hidden = false;
 }
 
@@ -3324,8 +3362,9 @@ function startViewerTicker(key, opts) {
   stopViewerTicker();
   state.activeViewerKey = key;
   state.activeViewerOpts = opts || {};
-  updateModalViewers();
-  state.viewerTimer = setInterval(updateModalViewers, 8000);
+  state.activeViewerCount = 0;
+  updateModalViewers(false);
+  state.viewerTimer = setInterval(() => updateModalViewers(true), 3200);
 }
 
 function stopViewerTicker() {
