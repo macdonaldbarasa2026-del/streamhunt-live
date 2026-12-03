@@ -340,6 +340,7 @@ main.view.active { display: block; }
 .viewer-pill.hot .v-dot {
   background: #ff2a4b; box-shadow: 0 0 6px #ff2a4b; animation: pulse 1.1s infinite;
 }
+.card-servers { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .card.wide { width: 236px; }
 .card.wide .card-media { aspect-ratio: 16/9; }
 
@@ -2238,6 +2239,10 @@ function cardHtml(item, wide = false) {
     <div class="card-body">
       <div class="title">${escapeHtml(item.title || 'Live')}</div>
       <div class="sub">${escapeHtml(item.description || item.countryName || 'Live stream')}</div>
+      <div class="card-servers">
+        <span class="server-chip">SERVER 1</span>
+        <span class="server-chip epic">SERVER 2</span>
+      </div>
       ${viewerPillHtml(stats)}
     </div>
   </button>`;
@@ -3233,6 +3238,7 @@ function playQueueItem() {
     item = state.queue[state.queueIndex];
   }
   if (!item) { handleStreamFailure(); return; }
+  if (item.preferredQuality) state.qualityMode = item.preferredQuality;
   updateModalInfo(item);
   state.sourceAttempts = playbackAttempts(item);
   state.sourceIndex = 0;
@@ -3375,9 +3381,15 @@ function stopViewerTicker() {
 
 function openPlayer(item) {
   if (!item || !item.streamManifestUrl) { showToast('No playable stream found.', 'error'); return; }
-  state.queue = [item];
+  state.queue = [
+    { ...item, title: 'Server 1 (Fast • Low)', preferredQuality: 'low' },
+    { ...item, title: 'Server 2 (HD)', preferredQuality: 'auto' }
+  ];
   state.queueIndex = 0;
-  state.queueMeta = null;
+  state.queueMeta = {
+    name: item.title || 'Live Channel',
+    league: item.description || item.countryName || 'Live TV'
+  };
   state.cycleCount = 0;
   const isEpic = /empire-epic/i.test(item.id || '') || /decrypt|clearkey/i.test(item.description || '');
   startViewerTicker(item.id || item.streamManifestUrl || item.title, { isEpic });
