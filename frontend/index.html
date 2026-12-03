@@ -2017,7 +2017,7 @@ if (pipBtn) {
       if (!el.modal.classList.contains('active') || el.video.paused) return;
       if (Date.now() - lastNotice < 25000) return;
       lastNotice = Date.now();
-      showToast('More users watching — servers rebalancing your stream…');
+      showToast('More people on server — redirecting to a faster server…');
     }, 2500);
   });
   el.video.addEventListener('playing', clearBuf);
@@ -2486,21 +2486,24 @@ function renderHome() {
   const channelLogos = channelArt.length
     ? channelArt.map((item) => `<span class="channel-logo"><img src="${escapeHtml(item.thumbnailUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true;this.parentElement.textContent='TV'"></span>`).join('')
     : '<span class="channel-logo">TV</span><span class="channel-logo">HD</span><span class="channel-logo">LIVE</span>';
+  const sportsStats = getStreamStats('feature:sports', { isMatch: true, isLive: true, streamCount: 5 });
+  const tvStats = getStreamStats('feature:tv', { isEpic: true });
+  const musicStats = getStreamStats('feature:music', {});
   el.featuredGrid.innerHTML = `
     <button class="feature-card" type="button" data-feature-view="sports" aria-label="Explore live sports">
       <img class="feature-cover" src="/images/football-player.jpg" alt="" loading="lazy">
       <span class="feature-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
-      <span class="feature-content"><span class="feature-kicker">MATCHDAY</span><strong>Sports, live</strong><small>${matches.length ? `${matches.length} fixtures to explore` : 'Find live matches and sports channels'}</small></span>
+      <span class="feature-content"><span class="feature-kicker">MATCHDAY</span><strong>Sports, live</strong><small>${matches.length ? `${matches.length} fixtures to explore` : 'Find live matches and sports channels'}</small><span class="viewer-pill${sportsStats.isHot ? ' hot' : ''}"><i class="v-dot"></i>${escapeHtml(sportsStats.formatted)} watching</span></span>
     </button>
     <button class="feature-card feature-card-tv" type="button" data-feature-view="tv" aria-label="Explore TV channels">
       <span class="channel-art" aria-hidden="true">${channelLogos}</span>
       <span class="feature-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
-      <span class="feature-content"><span class="feature-kicker">AROUND THE WORLD</span><strong>TV channels</strong><small>${state.empire.TV.length ? `${state.empire.TV.length.toLocaleString()} channels to browse` : 'News, shows and more'}</small></span>
+      <span class="feature-content"><span class="feature-kicker">AROUND THE WORLD</span><strong>TV channels</strong><small>${state.empire.TV.length ? `${state.empire.TV.length.toLocaleString()} channels to browse` : 'News, shows and more'}</small><span class="viewer-pill${tvStats.isHot ? ' hot' : ''}"><i class="v-dot"></i>${escapeHtml(tvStats.formatted)} watching</span></span>
     </button>
     <button class="feature-card" type="button" data-feature-view="music" aria-label="Explore music channels">
       <img class="feature-cover" src="/images/concert.jpg" alt="" loading="lazy">
       <span class="feature-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
-      <span class="feature-content"><span class="feature-kicker">SOUND ON</span><strong>Music, nonstop</strong><small>${state.empire.MUSIC.length ? `${state.empire.MUSIC.length.toLocaleString()} music channels` : 'Discover music from around the world'}</small></span>
+      <span class="feature-content"><span class="feature-kicker">SOUND ON</span><strong>Music, nonstop</strong><small>${state.empire.MUSIC.length ? `${state.empire.MUSIC.length.toLocaleString()} music channels` : 'Discover music from around the world'}</small><span class="viewer-pill${musicStats.isHot ? ' hot' : ''}"><i class="v-dot"></i>${escapeHtml(musicStats.formatted)} watching</span></span>
     </button>`;
 
   el.matchRail.innerHTML = matches.length
@@ -3031,7 +3034,7 @@ function advanceSource(token) {
   el.video.load();
   state.sourceIndex += 1;
   if (state.sourceIndex < state.sourceAttempts.length) {
-    showToast('Trying another playback route…');
+    showToast('More people on server — redirecting to another server…');
     tryPlaybackSource(nextToken);
   } else {
     const failed = state.queue[state.queueIndex];
