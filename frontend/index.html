@@ -3378,8 +3378,8 @@ function stopViewerTicker() {
 function openPlayer(item) {
   if (!item || !item.streamManifestUrl) { showToast('No playable stream found.', 'error'); return; }
   state.queue = [
-    { ...item, title: 'Server 1 (Fast • Low)', preferredQuality: 'low' },
-    { ...item, title: 'Server 2 (HD)', preferredQuality: 'auto' }
+    { ...item, title: 'Server 1', preferredQuality: 'low' },
+    { ...item, title: 'Server 2', preferredQuality: 'auto' }
   ];
   state.queueIndex = 0;
   state.queueMeta = {
