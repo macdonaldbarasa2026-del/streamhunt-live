@@ -2441,10 +2441,7 @@ async function loadCountries() {
     if (!res.ok) throw new Error('countries');
     const json = await res.json();
     state.countries = Array.isArray(json.data) ? json.data : [];
-    const region = (navigator.language || 'en').split('-')[1];
-    let detected = region ? region.toLowerCase() : 'all';
-    if (detected === 'gb') detected = 'uk';
-    state.country = state.countries.some((c) => c.code === detected) ? detected : 'all';
+    state.country = 'all';
     el.countrySelect.innerHTML = [
       '<option value="all">All countries</option>',
       ...state.countries.map((c) => `<option value="${escapeHtml(c.code)}">${escapeHtml(c.name || c.code.toUpperCase())} (${c.count})</option>`)
