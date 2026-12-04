@@ -2505,18 +2505,29 @@ function filterMatchesByQuery(list) {
   });
 }
 
+function totalEmpireCount(q = '') {
+  const query = q.trim().toLowerCase();
+  return Object.values(state.empire).reduce((sum, list) => {
+    if (!Array.isArray(list)) return sum;
+    if (!query) return sum + list.length;
+    return sum + list.filter((i) => `${i.title} ${i.description}`.toLowerCase().includes(query)).length;
+  }, 0);
+}
+
 // ---------- RENDER ----------
 function renderHome() {
   const { TV, SPORTS, MUSIC } = applySearch();
+  const totalChannels = totalEmpireCount();
+  const filteredTotalChannels = state.query.trim() ? totalEmpireCount(state.query) : totalChannels;
   const epicList = SPORTS.filter((i) => /empire-epic/i.test(i.id) || /decrypt/i.test(i.description || ''));
   const matches = filterMatchesByQuery(state.matches.filter((m) => m.state !== 'post'));
 
-  document.getElementById('statChannels').textContent = state.empire.TV.length || '–';
+  document.getElementById('statChannels').textContent = totalChannels || '–';
   document.getElementById('statSports').textContent = state.empire.SPORTS.length || '–';
   document.getElementById('statMusic').textContent = state.empire.MUSIC.length || '–';
   document.getElementById('matchCount').textContent = matches.length ? `${matches.length} fixtures` : '';
   document.getElementById('epicCount').textContent = epicList.length ? `${epicList.length}` : '';
-  document.getElementById('tvCount').textContent = TV.length ? `${TV.length}` : '';
+  document.getElementById('tvCount').textContent = filteredTotalChannels ? `${filteredTotalChannels}` : '';
   document.getElementById('musicCount').textContent = MUSIC.length ? `${MUSIC.length}` : '';
 
   const channelArt = state.empire.TV.filter((item) => item.thumbnailUrl).slice(0, 3);
@@ -2535,7 +2546,7 @@ function renderHome() {
     <button class="feature-card feature-card-tv" type="button" data-feature-view="tv" aria-label="Explore TV channels">
       <span class="channel-art" aria-hidden="true">${channelLogos}</span>
       <span class="feature-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></span>
-      <span class="feature-content"><span class="feature-kicker">AROUND THE WORLD</span><strong>TV channels</strong><small>${state.empire.TV.length ? `${state.empire.TV.length.toLocaleString()} channels to browse` : 'News, shows and more'}</small>${viewerPillHtml(tvStats)}</span>
+      <span class="feature-content"><span class="feature-kicker">AROUND THE WORLD</span><strong>TV channels</strong><small>${totalChannels ? `${totalChannels.toLocaleString()} channels to browse` : 'News, shows and more'}</small>${viewerPillHtml(tvStats)}</span>
     </button>
     <button class="feature-card" type="button" data-feature-view="music" aria-label="Explore music channels">
       <img class="feature-cover" src="/images/concert.jpg" alt="" loading="lazy">
