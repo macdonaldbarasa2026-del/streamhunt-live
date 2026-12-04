@@ -8,7 +8,7 @@
 //     (streamhunt-edge worker, KV-warmed every 15 min), then to the last cached copy
 //     of any age. Users keep seeing their links even mid-outage.
 //   - everything else under /api/ (proxy, probe, telemetry): network-only — live data.
-const VERSION = 'v7';
+const VERSION = 'v8';
 const STATIC_CACHE = `sh-static-${VERSION}`;
 const SHELL_CACHE = `sh-shell-${VERSION}`;
 const API_CACHE = `sh-api-${VERSION}`;
@@ -38,11 +38,16 @@ async function cachePut(cacheName, request, response) {
   } catch (err) { /* storage failure must never break the response path */ }
 }
 
+const CATALOG_MAX_AGE_MS = 120 * 1000;
+
 async function catalogHandler(request, url, event) {
-  // Serve the last successful catalog immediately. Refresh it in the
-  // background so a Render deploy/cold start never blocks the first paint.
+  // Serve the last successful catalog immediately only if it is fresh (< 2 min).
+  // Stale entries (e.g. from hours or a week ago) fetch live first, falling
+  // back to the edge mirror and then the stale cache if origin is unreachable.
   const cached = await caches.match(request);
-  if (cached) {
+  const cachedDate = cached ? Date.parse(cached.headers.get('date') || '') : NaN;
+  const isFresh = cached && Number.isFinite(cachedDate) && Date.now() - cachedDate < CATALOG_MAX_AGE_MS;
+  if (isFresh) {
     const refresh = async () => {
       try {
         const res = await fetchWithTimeout(request, 6000);
@@ -58,7 +63,7 @@ async function catalogHandler(request, url, event) {
     return cached;
   }
 
-  // No local copy yet: use the live origin, then the edge mirror.
+  // Missing or stale local copy: use the live origin, then the edge mirror.
   try {
     const res = await fetchWithTimeout(request, 6000);
     if (res.ok) {

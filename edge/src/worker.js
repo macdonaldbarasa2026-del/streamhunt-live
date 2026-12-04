@@ -12,13 +12,17 @@
 // probe, ad-metric, ...) passes straight through to Render unchanged.
 
 const ORIGIN = 'https://streamhuntapp-ecmc.onrender.com';
-const EDGE_TTL = 600; // seconds a KV entry may serve before a read triggers refresh
+const EDGE_TTL = 180; // seconds a KV entry is considered fresh before re-fetching origin inline
 
-// Warmed by cron so first-time visitors hit cached data immediately.
+// Warmed by cron so first-time visitors and fallback reads hit fresh data.
 const WARM_PATHS = [
   '/api/v1/countries',
   '/api/v1/empire?limit=600',
+  '/api/v1/sports/events?limit=80&state=live',
+  '/api/v1/sports/events?limit=80&state=upcoming',
+  '/api/v1/sports/events?limit=80&state=finished',
   '/api/v1/sports/events?limit=80',
+  '/api/v1/sports/events',
 ];
 
 const CORS = {
@@ -29,6 +33,10 @@ const CORS = {
 
 const jsonHeaders = { 'Content-Type': 'application/json; charset=utf-8', ...CORS };
 
+function getOrigin(env) {
+  return (env && env.ORIGIN) || ORIGIN;
+}
+
 function kvKey(path) {
   return 'p:' + path;
 }
@@ -38,13 +46,17 @@ async function kvGetJson(env, path) {
   return cached && typeof cached === 'object' && 'body' in cached ? cached : null;
 }
 
-// Fetch a string from the origin; returns { ok, body, status }.
-async function originFetch(path) {
+// Fetch a string from the origin with a timeout; returns { ok, body, status }.
+async function originFetch(env, path, timeoutMs = 6000) {
   try {
-    const res = await fetch(ORIGIN + path, {
+    const opts = {
       cf: { cacheTtl: 0, cacheEverything: false },
       headers: { 'user-agent': 'streamhunt-edge/1.0' },
-    });
+    };
+    if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) {
+      opts.signal = AbortSignal.timeout(timeoutMs);
+    }
+    const res = await fetch(getOrigin(env) + path, opts);
     const body = await res.text();
     return { ok: res.ok, status: res.status, body };
   } catch (err) {
@@ -57,36 +69,46 @@ async function kvPutJson(env, path, body) {
 }
 
 // Refresh one API path in KV only when stale past EDGE_TTL (caps KV writes).
-async function refreshIfStale(env, path, force = false) {
+async function refreshIfStale(env, path, force = false, timeoutMs = 6000) {
   const cached = await kvGetJson(env, path);
   if (!force && cached && Date.now() - cached.ts < EDGE_TTL * 1000) return;
-  const fresh = await originFetch(path);
-  if (fresh.ok) {
+  const fresh = await originFetch(env, path, timeoutMs);
+  if (fresh.ok && fresh.body) {
     if (!cached || cached.body !== fresh.body) await kvPutJson(env, path, fresh.body);
     else await env.CACHE.put(kvKey(path), JSON.stringify({ body: cached.body, ts: Date.now() }));
-  } else if (!cached && fresh.body) {
-    // First sight of the path while origin is erroring — keep the error page
-    // OUT of KV so we never serve garbage as cached data.
-    return;
   }
 }
 
-// Edge read path for the catalog APIs: instant KV serve + SWR.
+// Edge read path for catalog APIs:
+// - If KV is fresh (< EDGE_TTL), serve KV immediately.
+// - Otherwise fetch origin inline first so users get up-to-date content,
+//   falling back to stale KV only if origin fails or times out.
 async function serveApi(path, env, ctx) {
   const cached = await kvGetJson(env, path);
-  if (cached) {
-    ctx.waitUntil(refreshIfStale(env, path));
+  const ageMs = cached ? Date.now() - cached.ts : Infinity;
+  if (cached && ageMs < EDGE_TTL * 1000) {
     return new Response(cached.body, {
       status: 200,
-      headers: { ...jsonHeaders, 'x-sh-edge': 'kv', 'x-sh-edge-age': String(Math.round((Date.now() - cached.ts) / 1000)) },
+      headers: { ...jsonHeaders, 'x-sh-edge': 'kv', 'x-sh-edge-age': String(Math.round(ageMs / 1000)) },
     });
   }
-  // Cold entry: fetch origin inline (user is waiting on first-ever request).
-  await refreshIfStale(env, path, true);
-  const warmed = await kvGetJson(env, path);
-  if (warmed) {
-    return new Response(warmed.body, { status: 200, headers: { ...jsonHeaders, 'x-sh-edge': 'kv-cold' } });
+
+  const fresh = await originFetch(env, path, 6000);
+  if (fresh.ok && fresh.body) {
+    ctx.waitUntil(kvPutJson(env, path, fresh.body));
+    return new Response(fresh.body, {
+      status: 200,
+      headers: { ...jsonHeaders, 'x-sh-edge': 'origin', 'x-sh-edge-age': '0' },
+    });
   }
+
+  if (cached) {
+    return new Response(cached.body, {
+      status: 200,
+      headers: { ...jsonHeaders, 'x-sh-edge': 'kv-stale', 'x-sh-edge-age': String(Math.round(ageMs / 1000)) },
+    });
+  }
+
   return new Response(JSON.stringify({ data: [], edge: 'unavailable' }), {
     status: 503,
     headers: { ...jsonHeaders, 'x-sh-edge': 'miss' },
@@ -95,7 +117,7 @@ async function serveApi(path, env, ctx) {
 
 // Shell + statics: origin-first (deploys go live immediately), KV on failure.
 async function serveStatic(path, env, ctx) {
-  const fresh = await originFetch(path);
+  const fresh = await originFetch(env, path, 6000);
   if (fresh.ok && fresh.body) {
     ctx.waitUntil(kvPutJson(env, path, fresh.body));
     return new Response(fresh.body, {
@@ -123,10 +145,11 @@ function guessType(path) {
   return 'application/octet-stream';
 }
 
-// Cron keep-warm: shell + default API variants + hls.js (playback-critical).
+// Cron keep-warm: wake origin if sleeping, then refresh shell + API variants + hls.js.
 async function warm(env) {
+  await originFetch(env, '/api/v1/warm', 35000);
   const paths = [...WARM_PATHS, '/', '/vendor/hls.min.js'];
-  await Promise.all(paths.map((p) => refreshIfStale(env, p, true)));
+  await Promise.all(paths.map((p) => refreshIfStale(env, p, true, 20000)));
 }
 
 export default {
@@ -156,8 +179,16 @@ export default {
       }
     }
 
-    // Everything else (proxy, probe, POSTs): straight pass-through.
-    return fetch(request, { cf: { cacheTtl: 0, cacheEverything: false } });
+    // Everything else (proxy, probe, POSTs, icons, sw.js): forward to origin.
+    const init = {
+      method: request.method,
+      headers: request.headers,
+      cf: { cacheTtl: 0, cacheEverything: false },
+    };
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      init.body = request.body;
+    }
+    return fetch(getOrigin(env) + path, init);
   },
 
   async scheduled(event, env, ctx) {
