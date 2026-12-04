@@ -307,12 +307,13 @@ main.view.active { display: block; }
 .badge-hot::before { content: ''; width: 4.5px; height: 4.5px; border-radius: 50%; background: #fff; animation: pulse 1s infinite; }
 .card.is-hot .badge-decrypt { top: auto; bottom: 7px; right: 7px; }
 .card.is-hot {
-  border-color: rgba(255,42,75,.45);
-  box-shadow: 0 4px 18px rgba(255,42,75,.18);
+  border-width: 2px;
+  border-color: rgba(255,20,50,.88);
+  box-shadow: 0 4px 20px rgba(255,20,50,.34);
 }
 .card.is-hot:hover {
-  border-color: rgba(255,42,75,.72);
-  box-shadow: 0 6px 22px rgba(255,42,75,.28);
+  border-color: rgba(255,20,50,1);
+  box-shadow: 0 6px 26px rgba(255,20,50,.48);
 }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
 .card-body { padding: 9px 11px 11px; }
@@ -422,12 +423,13 @@ main.view.active { display: block; }
 .server-chip.epic { background: rgba(109,92,255,.1); color: var(--accent); border-color: rgba(109,92,255,.35); }
 .server-chip.more { background: var(--surface-2); color: var(--text-dim); border-color: var(--border); }
 .match-card.is-hot {
-  border-color: rgba(255,42,75,.48);
-  box-shadow: 0 4px 18px rgba(255,42,75,.16);
+  border-width: 2px;
+  border-color: rgba(255,20,50,.88);
+  box-shadow: 0 4px 20px rgba(255,20,50,.3);
 }
 .match-card.is-hot:hover {
-  border-color: rgba(255,42,75,.72);
-  box-shadow: 0 6px 22px rgba(255,42,75,.25);
+  border-color: rgba(255,20,50,1);
+  box-shadow: 0 6px 26px rgba(255,20,50,.44);
 }
 .match-card.is-hot .match-top { padding-right: 58px; }
 .match-hot-badge {
