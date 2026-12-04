@@ -8,7 +8,7 @@
 //     (streamhunt-edge worker, KV-warmed every 15 min), then to the last cached copy
 //     of any age. Users keep seeing their links even mid-outage.
 //   - everything else under /api/ (proxy, probe, telemetry): network-only — live data.
-const VERSION = 'v8';
+const VERSION = 'v9';
 const STATIC_CACHE = `sh-static-${VERSION}`;
 const SHELL_CACHE = `sh-shell-${VERSION}`;
 const API_CACHE = `sh-api-${VERSION}`;
@@ -38,32 +38,8 @@ async function cachePut(cacheName, request, response) {
   } catch (err) { /* storage failure must never break the response path */ }
 }
 
-const CATALOG_MAX_AGE_MS = 120 * 1000;
-
-async function catalogHandler(request, url, event) {
-  // Serve the last successful catalog immediately only if it is fresh (< 2 min).
-  // Stale entries (e.g. from hours or a week ago) fetch live first, falling
-  // back to the edge mirror and then the stale cache if origin is unreachable.
-  const cached = await caches.match(request);
-  const cachedDate = cached ? Date.parse(cached.headers.get('date') || '') : NaN;
-  const isFresh = cached && Number.isFinite(cachedDate) && Date.now() - cachedDate < CATALOG_MAX_AGE_MS;
-  if (isFresh) {
-    const refresh = async () => {
-      try {
-        const res = await fetchWithTimeout(request, 6000);
-        if (res.ok) { await cachePut(API_CACHE, request, res); return; }
-        if (!RETRYABLE.has(res.status)) return;
-      } catch (err) { /* try the edge copy below */ }
-      try {
-        const mirrorRes = await fetchWithTimeout(MIRROR + url.pathname + url.search, 6000);
-        if (mirrorRes.ok) await cachePut(API_CACHE, request, mirrorRes);
-      } catch (err) { /* keep the existing cached response */ }
-    };
-    event.waitUntil(refresh());
-    return cached;
-  }
-
-  // Missing or stale local copy: use the live origin, then the edge mirror.
+async function catalogHandler(request, url) {
+  // 1) Network-first: always load live up-to-date content from the server.
   try {
     const res = await fetchWithTimeout(request, 6000);
     if (res.ok) {
@@ -73,17 +49,16 @@ async function catalogHandler(request, url, event) {
     if (!RETRYABLE.has(res.status)) return res; // genuine 4xx — pass through
   } catch (err) { /* timeout / network error — continue to fallbacks */ }
 
-  // 2) Cloudflare edge mirror (KV-warmed shell of the catalog, CORS-enabled).
+  // 2) Cloudflare edge mirror (origin-first with KV fallback, CORS-enabled).
   try {
     const mirrorRes = await fetchWithTimeout(MIRROR + url.pathname + url.search, 6000);
     if (mirrorRes.ok) {
-      // Store under the ORIGINAL same-origin key so later offline reads hit cache.
       await cachePut(API_CACHE, request, mirrorRes);
       return mirrorRes;
     }
   } catch (err) { /* mirror unreachable — continue */ }
 
-  // 3) Last cached copy of any age — down-mode floor.
+  // 3) Last cached copy of any age — offline/outage floor.
   const anyCached = await caches.match(request);
   if (anyCached) return anyCached;
 
@@ -117,40 +92,22 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
 
   if (url.pathname.startsWith('/api/')) {
-    if (isCatalogRead(url)) event.respondWith(catalogHandler(event.request, url, event));
+    if (isCatalogRead(url)) event.respondWith(catalogHandler(event.request, url));
     return; // live data (proxy, probe, telemetry) — never intercepted
   }
 
-  // Navigation + index: network-first, fall back to cached shell offline.
+  // Navigation + index: network-first, fall back to edge mirror then cached shell offline.
   if (event.request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
     event.respondWith((async () => {
-      const cache = await caches.open(SHELL_CACHE);
-      const cached = await cache.match('/index.html');
-      const refresh = async () => {
-        try {
-          const res = await fetchWithTimeout(event.request, 6000);
-          if (res.ok) await cachePut(SHELL_CACHE, '/index.html', res);
-          else if (!cached) {
-            const mirror = await fetchWithTimeout(MIRROR + '/', 6000).catch(() => null);
-            if (mirror && mirror.ok) await cachePut(SHELL_CACHE, '/index.html', mirror);
-          }
-        } catch (err) {
-          if (!cached) {
-            const mirror = await fetchWithTimeout(MIRROR + '/', 6000).catch(() => null);
-            if (mirror && mirror.ok) await cachePut(SHELL_CACHE, '/index.html', mirror);
-          }
-        }
-      };
-      if (cached) {
-        event.waitUntil(refresh());
-        return cached;
-      }
       try {
-        const res = await fetchWithTimeout(event.request, 6000);
+        const res = await fetchWithTimeout(event.request, 5000);
         if (res.ok) { await cachePut(SHELL_CACHE, '/index.html', res); return res; }
       } catch (err) { /* edge fallback below */ }
-      const mirror = await fetchWithTimeout(MIRROR + '/', 6000).catch(() => null);
+      const mirror = await fetchWithTimeout(MIRROR + '/', 5000).catch(() => null);
       if (mirror && mirror.ok) { await cachePut(SHELL_CACHE, '/index.html', mirror); return mirror; }
+      const cache = await caches.open(SHELL_CACHE);
+      const cached = await cache.match('/index.html');
+      if (cached) return cached;
       return new Response('StreamHunt is temporarily unavailable.', { status: 503 });
     })());
     return;

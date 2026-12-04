@@ -80,19 +80,10 @@ async function refreshIfStale(env, path, force = false, timeoutMs = 6000) {
 }
 
 // Edge read path for catalog APIs:
-// - If KV is fresh (< EDGE_TTL), serve KV immediately.
-// - Otherwise fetch origin inline first so users get up-to-date content,
-//   falling back to stale KV only if origin fails or times out.
+// Always fetch live content from the origin first so users get up-to-date
+// server data, updating KV in the background and falling back to KV only when
+// the origin is down, 502ing, or times out.
 async function serveApi(path, env, ctx) {
-  const cached = await kvGetJson(env, path);
-  const ageMs = cached ? Date.now() - cached.ts : Infinity;
-  if (cached && ageMs < EDGE_TTL * 1000) {
-    return new Response(cached.body, {
-      status: 200,
-      headers: { ...jsonHeaders, 'x-sh-edge': 'kv', 'x-sh-edge-age': String(Math.round(ageMs / 1000)) },
-    });
-  }
-
   const fresh = await originFetch(env, path, 6000);
   if (fresh.ok && fresh.body) {
     ctx.waitUntil(kvPutJson(env, path, fresh.body));
@@ -102,10 +93,12 @@ async function serveApi(path, env, ctx) {
     });
   }
 
+  const cached = await kvGetJson(env, path);
   if (cached) {
+    const ageSec = Math.round((Date.now() - cached.ts) / 1000);
     return new Response(cached.body, {
       status: 200,
-      headers: { ...jsonHeaders, 'x-sh-edge': 'kv-stale', 'x-sh-edge-age': String(Math.round(ageMs / 1000)) },
+      headers: { ...jsonHeaders, 'x-sh-edge': 'kv-fallback', 'x-sh-edge-age': String(ageSec) },
     });
   }
 
