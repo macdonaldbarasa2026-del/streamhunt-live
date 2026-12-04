@@ -1361,15 +1361,15 @@ async function runCycle(env, mode = 'all'){
     const extraChans = prim.channels.filter(c=>c.genre !== 'SPORT');
     const stats = { tried: 0, gained: 0, byGenre: {} };
 
-    if(sportChans.length && cfg.genres.includes('SPORT')){
+    if(sportChans.length && cfg.genres.includes('SPORT') && budget.remaining() > PROBE_RESERVE + SECONDARY_RESERVE){
       const cap = Math.min(Number(env.MAX_CHANNELS) || 5, sportChans.length);
       const before = results.size;
-      await deepFetch(sportChans.slice(0, cap), 'Channel', 'uk', budget, results, epicEmptyMatches, '', PROBE_RESERVE + EXTRA_RESERVE, deadline, { genre:'SPORT', label:'Sport Channel' });
+      await deepFetch(sportChans.slice(0, cap), 'Channel', 'uk', budget, results, epicEmptyMatches, '', PROBE_RESERVE + SECONDARY_RESERVE + EXTRA_RESERVE, deadline, { genre:'SPORT', label:'Sport Channel' });
       stats.tried += cap;
       stats.gained += results.size - before;
     }
 
-    if(extraChans.length && budget.remaining() > PROBE_RESERVE){
+    if(extraChans.length && budget.remaining() > PROBE_RESERVE + SECONDARY_RESERVE){
       const cap = Math.min(Number(env.MAX_EXTRA_CHANNELS) || 8, extraChans.length);
       const before = results.size;
       const perGenre = Math.max(1, Math.ceil(cap / Math.max(1, cfg.genres.length)));
@@ -1383,9 +1383,9 @@ async function runCycle(env, mode = 'all'){
         chosen.push(c);
       }
       for(const c of chosen){
-        if(budget.remaining() <= PROBE_RESERVE || Date.now() > deadline) break;
+        if(budget.remaining() <= PROBE_RESERVE + SECONDARY_RESERVE || Date.now() > deadline) break;
         const b0 = results.size;
-        await deepFetch([c], 'Channel', 'uk', budget, results, epicEmptyMatches, '', PROBE_RESERVE, deadline, c);
+        await deepFetch([c], 'Channel', 'uk', budget, results, epicEmptyMatches, '', PROBE_RESERVE + SECONDARY_RESERVE, deadline, c);
         stats.tried++;
         stats.gained += results.size - b0;
         if(results.size > b0) stats.byGenre[c.genre] = (stats.byGenre[c.genre] || 0) + (results.size - b0);

@@ -23,7 +23,7 @@ const WARM_PATHS = [
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
   'Access-Control-Allow-Headers': '*',
 };
 
@@ -137,17 +137,22 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
 
     // Catalog reads — the resilient layer.
-    if (request.method === 'GET') {
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      let res = null;
       if (
         url.pathname === '/api/v1/countries' ||
         url.pathname === '/api/v1/empire' ||
         url.pathname === '/api/v1/sports/events'
       ) {
-        return serveApi(path, env, ctx);
+        res = await serveApi(path, env, ctx);
+      } else if (url.pathname === '/' || url.pathname === '/index.html' || url.pathname === '/vendor/hls.min.js') {
+        // Shell + critical statics — origin-first with KV stale fallback.
+        res = await serveStatic(url.pathname === '/index.html' ? '/' : url.pathname, env, ctx);
       }
-      // Shell + critical statics — origin-first with KV stale fallback.
-      if (url.pathname === '/' || url.pathname === '/index.html' || url.pathname === '/vendor/hls.min.js') {
-        return serveStatic(url.pathname === '/index.html' ? '/' : url.pathname, env, ctx);
+      if (res) {
+        return request.method === 'HEAD'
+          ? new Response(null, { status: res.status, headers: res.headers })
+          : res;
       }
     }
 
