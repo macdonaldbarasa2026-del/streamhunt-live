@@ -97,6 +97,18 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
     bootLogoBurst .5s ease .6s forwards;
 }
 .boot-logo svg { display: block; width: 100%; height: 100%; }
+.boot-tv {
+  position: absolute; top: 6px; left: 0; right: 0;
+  display: flex; justify-content: center;
+  opacity: 0; pointer-events: none;
+  animation: bootTvIn .4s ease 1.15s forwards;
+}
+.boot-tv svg {
+  width: 46px; height: 46px;
+  color: #a78fff;
+  filter: drop-shadow(0 0 10px rgba(109,92,255,.65));
+  animation: bootTvHop 1s ease-in-out 1.6s infinite;
+}
 .boot-particle {
   position: absolute; left: 0; top: 0;
   width: var(--sz, 4px); height: var(--sz, 4px);
@@ -153,6 +165,17 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   60%  { opacity: .9; }
   100% { opacity: 0; transform: translate(var(--tx, 0), var(--ty, 0)) scale(.15); }
 }
+@keyframes bootTvIn {
+  from { opacity: 0; transform: translateY(8px) scale(.7); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes bootTvHop {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  12%      { transform: translateY(3px) scale(1.08, .86); }
+  45%      { transform: translateY(-14px) scale(.94, 1.08); }
+  70%      { transform: translateY(0) scale(1, 1); }
+  84%      { transform: translateY(2px) scale(1.06, .9); }
+}
 @keyframes bootLetter {
   from { opacity: 0; transform: translateY(15px) scale(.7) rotate(-8deg); }
   to   { opacity: 1; transform: translateY(0) scale(1) rotate(0); }
@@ -173,7 +196,7 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   to { opacity: 0; visibility: hidden; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .boot-logo, .boot-word span, .boot-tag, .boot-bar, .boot-bar span, .boot-particle {
+  .boot-logo, .boot-word span, .boot-tag, .boot-bar, .boot-bar span, .boot-particle, .boot-tv, .boot-tv svg {
     animation-duration: .01ms !important;
     animation-delay: 0ms !important;
   }
@@ -1549,6 +1572,13 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
         </defs>
         <rect width="64" height="64" rx="16" fill="url(#bootLg)"/>
         <path d="M26 18l20 14-20 14z" fill="#fff"/>
+      </svg>
+    </div>
+    <div class="boot-tv" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2.5" y="7.5" width="19" height="12.5" rx="2.5"/>
+        <path d="m8 4 4 3.5L16 4"/>
+        <path d="M10.5 11.2l4.4 2.8-4.4 2.8z"/>
       </svg>
     </div>
     <div class="boot-word" id="bootWord" aria-label="StreamHunt"></div>
