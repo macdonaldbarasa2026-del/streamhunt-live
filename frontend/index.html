@@ -67,6 +67,97 @@ img { display: block; max-width: 100%; }
 button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; }
 ::selection { background: rgba(109,92,255,.4); }
 
+/* ---------- BOOT SPLASH ---------- */
+.boot-splash {
+  position: fixed; inset: 0; z-index: 9999;
+  display: grid; place-items: center;
+  background:
+    radial-gradient(ellipse at 50% 36%, rgba(109,92,255,.24), transparent 60%),
+    radial-gradient(ellipse at 50% 72%, rgba(0,194,255,.15), transparent 65%),
+    var(--bg);
+  overflow: hidden;
+  transition: opacity .5s ease, visibility .5s ease;
+  cursor: default;
+  animation: bootSplashAutoHide .45s ease 2.05s forwards;
+}
+.boot-splash::before {
+  content: ''; position: absolute;
+  width: 230px; height: 230px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(109,92,255,.4), transparent 68%);
+  filter: blur(10px);
+  animation: bootOrb 3.4s ease-in-out infinite alternate;
+}
+.boot-splash.boot-off { opacity: 0; visibility: hidden; }
+.boot-inner { position: relative; display: grid; justify-items: center; gap: 15px; }
+.boot-logo {
+  width: 82px; height: 82px; opacity: 0;
+  filter: drop-shadow(0 12px 30px rgba(109,92,255,.6));
+  animation: bootLogoPop .72s cubic-bezier(.22,1.25,.36,1) .05s both;
+}
+.boot-logo svg { display: block; width: 100%; height: 100%; }
+.boot-word {
+  display: flex; gap: 2px;
+  font-size: clamp(30px, 9.5vw, 46px); font-weight: 900; font-style: italic;
+  letter-spacing: -1px; line-height: 1;
+}
+.boot-word span {
+  display: inline-block;
+  background: linear-gradient(145deg, #fff 12%, #a78fff 56%, #00c2ff 100%);
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; color: transparent;
+  filter: drop-shadow(0 0 10px rgba(109,92,255,.6));
+  opacity: 0;
+  animation: bootLetter .42s cubic-bezier(.22,1.3,.36,1) both;
+  animation-delay: calc(.2s + var(--i) * 70ms);
+}
+.boot-tag {
+  font-size: 9.5px; font-weight: 800; letter-spacing: 3px;
+  color: #7f8bb0; text-transform: uppercase;
+  opacity: 0; animation: bootFadeUp .5s ease .82s both;
+}
+.boot-bar {
+  width: 150px; height: 3px; border-radius: 3px; overflow: hidden;
+  background: rgba(255,255,255,.09);
+  opacity: 0; animation: bootFadeUp .4s ease .9s both;
+}
+.boot-bar span {
+  display: block; height: 100%; width: 100%;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, var(--accent), var(--accent-2), #c8ff79);
+  animation: bootBar 1.05s cubic-bezier(.5,0,.2,1) .9s both;
+}
+@keyframes bootLogoPop {
+  0%   { opacity: 0; transform: scale(.4) rotate(-18deg); }
+  62%  { opacity: 1; transform: scale(1.08) rotate(4deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0); }
+}
+@keyframes bootLetter {
+  from { opacity: 0; transform: translateY(15px) scale(.7) rotate(-8deg); }
+  to   { opacity: 1; transform: translateY(0) scale(1) rotate(0); }
+}
+@keyframes bootFadeUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes bootBar {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(0); }
+}
+@keyframes bootOrb {
+  from { transform: scale(1); opacity: .85; }
+  to   { transform: scale(1.3); opacity: .35; }
+}
+@keyframes bootSplashAutoHide {
+  to { opacity: 0; visibility: hidden; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .boot-logo, .boot-word span, .boot-tag, .boot-bar, .boot-bar span {
+    animation-duration: .01ms !important;
+    animation-delay: 0ms !important;
+  }
+  .boot-splash::before { animation: none; }
+}
+
 /* ---------- APP BAR ---------- */
 .appbar {
   position: fixed; top: 0; left: 0; right: 0; z-index: 60;
@@ -1424,6 +1515,26 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
 </head>
 <body>
 
+<!-- BOOT SPLASH — phone-style launch animation; removes itself after reveal -->
+<div id="bootSplash" class="boot-splash" aria-hidden="true">
+  <div class="boot-inner">
+    <div class="boot-logo">
+      <svg viewBox="0 0 64 64" aria-hidden="true">
+        <defs>
+          <linearGradient id="bootLg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#6d5cff"/><stop offset="1" stop-color="#00c2ff"/>
+          </linearGradient>
+        </defs>
+        <rect width="64" height="64" rx="16" fill="url(#bootLg)"/>
+        <path d="M26 18l20 14-20 14z" fill="#fff"/>
+      </svg>
+    </div>
+    <div class="boot-word" id="bootWord" aria-label="StreamHunt"></div>
+    <div class="boot-tag">LIVE SPORTS · TV · MUSIC</div>
+    <div class="boot-bar"><span></span></div>
+  </div>
+</div>
+
 <!-- APP BAR -->
 <header class="appbar">
   <div class="brand" aria-label="StreamHunt">
@@ -1700,6 +1811,30 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
 <script>
 (() => {
 'use strict';
+
+// Phone-style launch splash: write "StreamHunt" letter by letter, then reveal
+// the app. Tap to skip. Removes itself from the DOM when done.
+(() => {
+  const splash = document.getElementById('bootSplash');
+  const word = document.getElementById('bootWord');
+  if (!splash || !word) return;
+  [...'StreamHunt'].forEach((ch, i) => {
+    const s = document.createElement('span');
+    s.textContent = ch;
+    s.style.setProperty('--i', i);
+    word.appendChild(s);
+  });
+  let done = false;
+  const hide = () => {
+    if (done) return;
+    done = true;
+    splash.classList.add('boot-off');
+    setTimeout(() => splash.remove(), 600);
+  };
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  splash.addEventListener('click', hide, { once: true });
+  setTimeout(hide, reduce ? 500 : 2000);
+})();
 
 // Device id for growth stats: sent as x-sh-visitor on every /api call.
 // Backend dedupes per day, so this is one SADD per device per day.
