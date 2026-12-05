@@ -189,6 +189,22 @@ main.view.active { display: block; }
   from { transform: scale(1); }
   to   { transform: scale(1.2); }
 }
+.hero-ring {
+  position: absolute; inset: 0; z-index: 4;
+  padding: 2px; border-radius: inherit; pointer-events: none;
+  background: conic-gradient(from var(--feature-angle),
+    rgba(109,92,255,.14),
+    rgba(109,92,255,.95) 18%,
+    rgba(0,194,255,.95) 40%,
+    rgba(200,255,121,.95) 62%,
+    rgba(109,92,255,.14) 82%,
+    rgba(109,92,255,.14));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: featureBorderSpin 6s linear infinite;
+  opacity: .8;
+}
 .hero-name {
   font-size: 26px; font-weight: 900; font-style: italic;
   letter-spacing: -.5px; line-height: 1;
@@ -323,7 +339,11 @@ main.view.active { display: block; }
   border-color: rgba(255,20,50,1);
   box-shadow: 0 6px 26px rgba(255,20,50,.48);
 }
-.card.is-hot::after { display: none; }
+.card.is-hot::after {
+  background: linear-gradient(135deg, rgba(255,42,75,.26), rgba(255,120,140,.14) 42%, transparent 68%);
+}
+.card.is-hot:hover::after,
+.card.is-hot:active::after { opacity: 1; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
 .card-body { padding: 9px 11px 11px; }
 .card-body .title {
@@ -450,7 +470,11 @@ main.view.active { display: block; }
   border-color: rgba(255,20,50,1);
   box-shadow: 0 6px 26px rgba(255,20,50,.44);
 }
-.match-card.is-hot::after { display: none; }
+.match-card.is-hot::after {
+  background: linear-gradient(135deg, rgba(255,42,75,.24), rgba(255,120,140,.13) 42%, transparent 68%);
+}
+.match-card.is-hot:hover::after,
+.match-card.is-hot:active::after { opacity: 1; }
 .match-card.is-hot .match-top { padding-right: 58px; }
 .match-hot-badge {
   position: absolute; top: 8px; right: 0; z-index: 3;
@@ -1182,6 +1206,19 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 13px;
 }
+@property --feature-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+@keyframes featureBorderSpin {
+  to { --feature-angle: 360deg; }
+}
+@keyframes featureCardGlow {
+  0%, 100% { box-shadow: 0 12px 28px rgba(0,0,0,.3), 0 0 18px rgba(109,92,255,.32); }
+  33%      { box-shadow: 0 12px 28px rgba(0,0,0,.3), 0 0 22px rgba(0,194,255,.34); }
+  66%      { box-shadow: 0 12px 28px rgba(0,0,0,.3), 0 0 22px rgba(200,255,121,.28); }
+}
 .feature-card {
   position: relative;
   min-width: 0;
@@ -1196,11 +1233,43 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
   isolation: isolate;
   scroll-snap-align: start;
   transition: transform .18s, border-color .18s, box-shadow .18s;
+  animation: featureCardGlow 5s ease-in-out infinite;
+}
+.feature-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 2px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(from var(--feature-angle),
+    rgba(109,92,255,.14),
+    rgba(109,92,255,.95) 18%,
+    rgba(0,194,255,.95) 40%,
+    rgba(200,255,121,.95) 62%,
+    rgba(109,92,255,.14) 82%,
+    rgba(109,92,255,.14));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: featureBorderSpin 5s linear infinite;
+  opacity: .9;
+  transition: opacity .25s;
 }
 .feature-card:active { transform: scale(.98); }
 .feature-card:hover {
   border-color: rgba(184, 245, 110, .55);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, .28);
+}
+.feature-card:hover::before,
+.feature-card:focus-visible::before {
+  opacity: 1;
+  animation-duration: 2.2s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .feature-card { animation: none; }
+  .feature-card::before { animation: none; }
+  .hero-ring { animation: none; }
 }
 .feature-cover {
   position: absolute;
@@ -1370,6 +1439,9 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
     <span class="brand-text">StreamHunt</span><span class="beta">PRO</span>
   </div>
   <div class="spacer"></div>
+  <button class="icon-btn" id="shareApp" aria-label="Share StreamHunt" title="Share StreamHunt">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4"/><path d="m15.4 6.5-6.8 4"/></svg>
+  </button>
   <button class="icon-btn" id="searchToggle" aria-label="Toggle search" aria-expanded="false" aria-controls="searchbar">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
     <span>Search</span>
@@ -1384,6 +1456,7 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
 <!-- HOME -->
 <main class="view active" id="view-home">
   <div class="hero">
+    <span class="hero-ring" aria-hidden="true"></span>
     <div class="hero-copy">
       <span class="hero-kicker"><i>LIVE</i> SPORTS · TV · MUSIC</span>
       <h1>Live action.<br><span>One tap away.</span></h1>
@@ -3748,6 +3821,21 @@ document.getElementById('fabRefresh').addEventListener('click', async function (
   this.classList.remove('spin');
 });
 
+// Share StreamHunt itself — the word-of-mouth growth loop.
+const SHARE_URL = 'https://streamhuntapp-ecmc.onrender.com/';
+async function shareApp() {
+  const text = 'Watch live sports, TV & music free on StreamHunt — no signup, no card.';
+  if (navigator.share) {
+    try { await navigator.share({ title: 'StreamHunt', text, url: SHARE_URL }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  try {
+    await navigator.clipboard.writeText(`${text} ${SHARE_URL}`);
+    showToast('Invite link copied — share it with friends');
+  } catch (e) {
+    showToast('Could not share — copy the link from the address bar', 'error');
+  }
+}
+
 // Share a match through the native sheet (WhatsApp/X/SMS) — the app's growth
 // loop. Falls back to clipboard where Web Share is unavailable.
 async function shareMatch(match) {
@@ -3755,7 +3843,7 @@ async function shareMatch(match) {
   const away = (match && match.awayTeam && match.awayTeam.name) || 'Away';
   const live = match && match.state === 'in';
   const text = `${home} vs ${away}${live ? ' — LIVE right now' : ''} — watch free on StreamHunt`;
-  const url = 'https://streamhuntapp-ecmc.onrender.com/';
+  const url = SHARE_URL;
   if (navigator.share) {
     try { await navigator.share({ title: 'StreamHunt', text, url }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
   }
@@ -3781,6 +3869,8 @@ document.body.addEventListener('keydown', (e) => {
 
 // Global click routing for cards (rails + grids share delegation)
 document.body.addEventListener('click', (e) => {
+  const shareBtn = e.target.closest('#shareApp');
+  if (shareBtn) { shareApp(); return; }
   const feature = e.target.closest('[data-feature-view]');
   if (feature) {
     setView(feature.dataset.featureView);
