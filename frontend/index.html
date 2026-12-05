@@ -78,7 +78,7 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   overflow: hidden;
   transition: opacity .5s ease, visibility .5s ease;
   cursor: default;
-  animation: bootSplashAutoHide .45s ease 2.05s forwards;
+  animation: bootSplashAutoHide .5s ease 10.05s forwards;
 }
 .boot-splash::before {
   content: ''; position: absolute;
@@ -124,7 +124,7 @@ button { font: inherit; color: inherit; background: none; border: none; cursor: 
   display: block; height: 100%; width: 100%;
   transform: translateX(-100%);
   background: linear-gradient(90deg, var(--accent), var(--accent-2), #c8ff79);
-  animation: bootBar 1.05s cubic-bezier(.5,0,.2,1) .9s both;
+  animation: bootBar 9.1s cubic-bezier(.35,0,.3,1) .9s both;
 }
 @keyframes bootLogoPop {
   0%   { opacity: 0; transform: scale(.4) rotate(-18deg); }
@@ -1833,7 +1833,7 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
   };
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   splash.addEventListener('click', hide, { once: true });
-  setTimeout(hide, reduce ? 500 : 2000);
+  setTimeout(hide, reduce ? 500 : 10000);
 })();
 
 // Device id for growth stats: sent as x-sh-visitor on every /api call.
