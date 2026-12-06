@@ -129,20 +129,69 @@ async function nudgeOrigin(env) {
   }
 }
 
+function extractMissingLive(rows) {
+  if (!Array.isArray(rows)) return [];
+  const out = [];
+  for (const r of rows) {
+    if (!r || r.state !== 'in') continue;
+    if (Array.isArray(r.streams) && r.streams.length > 0) continue;
+    out.push({
+      id: r.id || '',
+      name: r.name || '',
+      shortName: r.shortName || '',
+      sport: r.sport || '',
+      league: r.league || '',
+      leagueSlug: r.leagueSlug || '',
+      home: (r.homeTeam && r.homeTeam.name) || '',
+      away: (r.awayTeam && r.awayTeam.name) || '',
+      broadcasts: Array.isArray(r.broadcasts) ? r.broadcasts : [],
+      status: r.status || '',
+      startTime: r.startTime || '',
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 // Debounced scout nudge: when someone opens the app and the scout hasn't run
-// in the last 45s, trigger a fresh scrape in the background so newly discovered
-// links land in Supabase ~1s after the scrape finishes.
-function nudgeScout(env, ctx) {
+// in the last 45s (or 20s when live matches have no streams), trigger a fresh
+// scrape in the background and pass any live matches missing streams.
+function nudgeScout(env, ctx, missingLive = []) {
   const scoutUrl = String(env.SCOUT_URL || '').trim();
   const secret = String(env.SCOUT_SECRET || env.WORKER_SECRET || '');
-  if (!scoutUrl || !secret) return;
+  if (!scoutUrl || !secret || !ctx) return;
+  const hasMissing = Array.isArray(missingLive) && missingLive.length > 0;
   ctx.waitUntil((async () => {
     try {
+      const now = Date.now();
+      if (hasMissing) {
+        const lastMissing = Number(await env.CACHE.get('scout:missing_live_ts')) || 0;
+        if (now - lastMissing < 20_000) return;
+        await Promise.all([
+          env.CACHE.put('scout:missing_live_ts', String(now)),
+          env.CACHE.put('scout:nudge_ts', String(now)),
+        ]);
+        await fetch(scoutUrl, {
+          method: 'POST',
+          headers: {
+            'x-worker-secret': secret,
+            'content-type': 'application/json',
+            'user-agent': 'streamhunt-edge-nudge/1.2',
+          },
+          body: JSON.stringify({
+            reason: 'missing_live',
+            count: missingLive.length,
+            missing: missingLive,
+          }),
+          signal: AbortSignal.timeout(25000),
+        });
+        return;
+      }
       const last = Number(await env.CACHE.get('scout:nudge_ts')) || 0;
-      if (Date.now() - last < 45_000) return;
-      await env.CACHE.put('scout:nudge_ts', String(Date.now()));
+      if (now - last < 45_000) return;
+      await env.CACHE.put('scout:nudge_ts', String(now));
       await fetch(scoutUrl, {
-        headers: { 'x-worker-secret': secret, 'user-agent': 'streamhunt-edge-nudge/1.1' },
+        headers: { 'x-worker-secret': secret, 'user-agent': 'streamhunt-edge-nudge/1.2' },
         signal: AbortSignal.timeout(25000),
       });
     } catch {
@@ -229,7 +278,7 @@ function hasUnsupportedEmpireFilters(url) {
 }
 
 // Returns a Response when Supabase has fresh data, otherwise null.
-async function supabaseResponse(url, env) {
+async function supabaseResponse(url, env, ctx) {
   const feedMax = numeric(env.FEED_MAX_AGE_SECONDS, 600);
   const snapMax = numeric(env.SNAPSHOT_MAX_AGE_SECONDS, 600);
 
@@ -244,13 +293,22 @@ async function supabaseResponse(url, env) {
     });
     if (!Array.isArray(rows)) return null;
     if (rows.length === 0) return emptyFeedResponse();
+    const missingLive = extractMissingLive(rows);
+    if (missingLive.length > 0) nudgeScout(env, ctx, missingLive);
     return new Response(JSON.stringify({
       status: 'success',
       timestamp: new Date().toISOString(),
       source: 'supabase',
       count: rows.length,
       data: rows,
-    }), { status: 200, headers: { ...freshHeaders, 'x-sh-edge': 'supabase' } });
+    }), {
+      status: 200,
+      headers: {
+        ...freshHeaders,
+        'x-sh-edge': 'supabase',
+        'x-sh-missing-live': String(missingLive.length),
+      },
+    });
   }
 
   if (url.pathname === '/api/v1/empire') {
@@ -270,20 +328,26 @@ async function supabaseResponse(url, env) {
 }
 
 async function serveApi(path, url, env, ctx) {
-  if (url.pathname === '/api/v1/sports/events' || url.pathname === '/api/v1/empire') {
-    nudgeScout(env, ctx);
-  }
   // Supabase first: this is the "scraped seconds ago" path.
   const configured = Boolean(sbConfig(env));
   if (configured) {
-    const fresh = await supabaseResponse(url, env);
-    if (fresh) return fresh;
+    const fresh = await supabaseResponse(url, env, ctx);
+    if (fresh) {
+      if (url.pathname === '/api/v1/sports/events' || url.pathname === '/api/v1/empire') {
+        nudgeScout(env, ctx);
+      }
+      return fresh;
+    }
     // Configured but no fresh rows yet / all rows stale: serve an honest
     // empty feed for unfiltered sports/events rather than stale matches.
     if (url.pathname === '/api/v1/sports/events' && !hasUnsupportedEventFilters(url)) {
+      nudgeScout(env, ctx);
       ctx.waitUntil(refreshIfStale(env, path));
       return emptyFeedResponse();
     }
+  }
+  if (url.pathname === '/api/v1/sports/events' || url.pathname === '/api/v1/empire') {
+    nudgeScout(env, ctx);
   }
 
   // Fallback: live origin first, then KV stale-while-revalidate.

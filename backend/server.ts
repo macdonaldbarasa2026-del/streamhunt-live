@@ -1458,6 +1458,91 @@ function competitionContradiction(title: string, event: SportsEvent): boolean {
   return !titleComps.some((name) => eventComps.includes(name));
 }
 
+interface MissingLiveMatch {
+ id: string;
+ name: string;
+ shortName: string;
+ sport: string;
+ league: string;
+ leagueSlug: string;
+ home: string;
+ away: string;
+ broadcasts: string[];
+ espnUrl: string;
+ status: string;
+ startTime: string;
+}
+
+const MISSING_LIVE_CACHE_KEY = 'sports:missing_live';
+const MISSING_LIVE_SCOUT_COOLDOWN_MS = 30_000;
+let lastMissingLive: MissingLiveMatch[] = [];
+let lastMissingLiveNotifyAt = 0;
+
+/** Collect ongoing live matches that currently have no attached streams. */
+function collectMissingLiveMatches(events: SportsEvent[]): MissingLiveMatch[] {
+ const out: MissingLiveMatch[] = [];
+ for (const event of events) {
+  if (!event || event.state !== 'in') continue;
+  if (Array.isArray(event.streams) && event.streams.length > 0) continue;
+  out.push({
+   id: event.id,
+   name: event.name,
+   shortName: event.shortName,
+   sport: event.sport,
+   league: event.league,
+   leagueSlug: event.leagueSlug,
+   home: event.homeTeam?.name || '',
+   away: event.awayTeam?.name || '',
+   broadcasts: Array.isArray(event.broadcasts) ? event.broadcasts : [],
+   espnUrl: event.espnUrl || '',
+   status: event.status || '',
+   startTime: event.startTime || '',
+  });
+  if (out.length >= 25) break;
+ }
+ return out;
+}
+
+/**
+ * Record live matches missing streams and wake the external scout so it can
+ * hunt for streams matching those live fixtures.
+ */
+async function notifyScoutMissingLive(events: SportsEvent[], source: string): Promise<MissingLiveMatch[]> {
+ const missing = collectMissingLiveMatches(events);
+ lastMissingLive = missing;
+ try {
+  void cacheSet(MISSING_LIVE_CACHE_KEY, JSON.stringify(missing), 300);
+ } catch {}
+ if (!missing.length) return missing;
+
+ const now = Date.now();
+ if (now - lastMissingLiveNotifyAt < MISSING_LIVE_SCOUT_COOLDOWN_MS) return missing;
+ const scoutUrl = String(process.env.SCOUT_URL || 'https://streamhunt-scout.curlwet.workers.dev/run').trim();
+ const secret = String(process.env.SCOUT_SECRET || process.env.WORKER_SECRET || '').trim();
+ if (!scoutUrl || !secret) return missing;
+
+ lastMissingLiveNotifyAt = now;
+ console.log(`[SCOUT] ${missing.length} live match(es) have no stream (${source}) — notifying scraper`);
+ void fetch(scoutUrl, {
+  method: 'POST',
+  headers: {
+   'x-worker-secret': secret,
+   'content-type': 'application/json',
+   'user-agent': 'streamhunt-backend-missing-live/1.0',
+  },
+  body: JSON.stringify({
+   reason: 'missing_live',
+   source,
+   count: missing.length,
+   missing,
+  }),
+  signal: AbortSignal.timeout(15_000),
+ }).catch((err) => {
+  console.warn(`[SCOUT] Missing-live notify failed: ${err}`);
+ });
+ return missing;
+}
+
 // Multi-server watch options: attach EpicSport deep-linked streams to the events
 // they belong to (graded similarity — team names, abbreviations, league aliases),
 // so one match exposes several servers, including from unknown scraped sources.
@@ -2374,6 +2459,7 @@ fastify.get('/api/v1/warm', async (_request, reply) => {
      const json = JSON.stringify(enriched);
      memorySet(`mem:sports_events:today`, json);
      void cacheSet('warm:sports_events:today', json, 30 * 60);
+     void notifyScoutMissingLive(enriched, 'warm');
      await syncEvents(enriched);
     } catch (e) { console.warn(`[Warm] sports failed: ${e}`); }
    })();
@@ -2567,8 +2653,34 @@ fastify.get('/api/v1/sports/events', async (request, reply) => {
   lastSupabaseSportsSync = Date.now();
   void syncEvents(events);
  }
+ if (!q && !sport && !league && (!state || state === 'all' || state === 'live')) {
+  void notifyScoutMissingLive(events, 'events');
+ }
  return { status: 'success', timestamp: new Date().toISOString(), count: events.length, data: events };
  } catch (error) { console.error(error); reply.code(500).send({ status: 'error', message: 'Unable to load sports events' }); }
+});
+
+// 3b. Live matches currently missing streams (for external scrapers / diagnostics)
+fastify.get('/api/v1/sports/missing-live', async (_request, reply) => {
+ try {
+  let missing = lastMissingLive;
+  if (!missing.length) {
+   const cached = await cacheGet(MISSING_LIVE_CACHE_KEY);
+   if (cached) {
+    try { missing = JSON.parse(cached) as MissingLiveMatch[]; } catch {}
+   }
+  }
+  if (!missing.length) {
+   const eventsRaw = memoryGet('mem:sports_events:today') || await cacheGet('warm:sports_events:today');
+   if (eventsRaw) {
+    try {
+     const parsed = JSON.parse(eventsRaw) as SportsEvent[];
+     if (Array.isArray(parsed)) missing = collectMissingLiveMatches(parsed);
+    } catch {}
+   }
+  }
+  return { status: 'success', timestamp: new Date().toISOString(), count: missing.length, data: missing };
+ } catch (error) { console.error(error); reply.code(500).send({ status: 'error', message: 'Unable to load missing live matches' }); }
 });
 
 // 4. Official Sports Channels
@@ -3231,6 +3343,7 @@ fastify.post('/api/v1/epic/ingest', async (request, reply) => {
   if (redisReady) { try { await redis.del('empire:ALL:all:-:600:auto'); } catch {} }
   lastSupabaseEmpireSync = 0;
   const cachedEventsRaw = memoryGet('mem:sports_events:today') || await cacheGet('warm:sports_events:today');
+  let missingLiveAfterIngest: MissingLiveMatch[] = lastMissingLive;
   const fastEventSync = cachedEventsRaw ? (async () => {
    try {
     const events = JSON.parse(cachedEventsRaw) as SportsEvent[];
@@ -3239,6 +3352,9 @@ fastify.post('/api/v1/epic/ingest', async (request, reply) => {
      const json = JSON.stringify(events);
      memorySet('mem:sports_events:today', json);
      void cacheSet('warm:sports_events:today', json, 30 * 60);
+     missingLiveAfterIngest = collectMissingLiveMatches(events);
+     lastMissingLive = missingLiveAfterIngest;
+     void cacheSet(MISSING_LIVE_CACHE_KEY, JSON.stringify(missingLiveAfterIngest), 300);
      await syncEvents(events);
      return;
     }
@@ -3251,12 +3367,12 @@ fastify.post('/api/v1/epic/ingest', async (request, reply) => {
    recordScrape({ scraped: incoming.length, alive: normalized.length, added: normalized.length, pool_size: size })
   ]);
   void fastify.inject({ method: 'GET', url: '/api/v1/empire?limit=600' }).catch(() => {});
-  console.log(`[SCOUT] Ingested ${normalized.length} link(s) -> pool ${size}`);
+  console.log(`[SCOUT] Ingested ${normalized.length} link(s) -> pool ${size} (missing live: ${missingLiveAfterIngest.length})`);
   // Teach the scout what the pool already knows so it never re-scrapes a
   // page whose links are still fresh — only expired/dead/new pages.
   const pool = await EpicPool.load();
   const known = pool.slice(-120).map((e) => ({ r: e.referer || '', s: e.seen || 0, d: isStreamDead(e.url) }));
-  return { status: 'success', added: normalized.length, poolSize: size, known };
+  return { status: 'success', added: normalized.length, poolSize: size, known, missingLive: missingLiveAfterIngest };
 });
 
 // 7b. DEEP-SCAN ENDPOINT — multi-layer deobfuscation against any public page:
@@ -3494,6 +3610,12 @@ const start = async () => {
     // Render skips its own scrape and saves the CPU for serving viewers.
     const workerStamp = Number.parseInt((await cacheGet('epic:worker_ts')) || '0', 10);
     if (workerStamp && Date.now() - workerStamp < 20 * 60 * 1000) {
+     if (lastMissingLive.length > 0) {
+      const eventsRaw = memoryGet('mem:sports_events:today') || await cacheGet('warm:sports_events:today');
+      if (eventsRaw) {
+       try { void notifyScoutMissingLive(JSON.parse(eventsRaw) as SportsEvent[], 'epicCycle'); } catch {}
+      }
+     }
      console.log('[EPIC] Scout refreshed the pool recently — skipping Render scrape');
      return;
     }
