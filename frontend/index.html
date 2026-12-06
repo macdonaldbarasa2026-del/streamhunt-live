@@ -2722,12 +2722,22 @@ window.addEventListener('offline', renderFeedHealth);
 // visitors without the service worker still get their links.
 const RETRYABLE_STATUS = new Set([502, 503, 504]);
 const EDGE_MIRROR = 'https://streamhunt-edge.curlwet.workers.dev';
+const EDGE_CATALOG_PATHS = new Set(['/api/v1/countries', '/api/v1/empire', '/api/v1/sports/events']);
 let warmingNoticeShown = false;
 async function fetchRetry(url, opts = {}, tries = 4) {
+  const parsed = new URL(url, location.origin);
+  const edgeFirst = EDGE_CATALOG_PATHS.has(parsed.pathname) && location.origin !== EDGE_MIRROR;
+  const freshOpts = { ...opts, cache: 'no-store' };
+  if (edgeFirst) {
+    try {
+      const mirrorRes = await fetch(EDGE_MIRROR + parsed.pathname + parsed.search, freshOpts);
+      if (mirrorRes.ok) return mirrorRes;
+    } catch (err) { /* edge unreachable — fall back to origin */ }
+  }
   let lastErr;
   for (let i = 0; i < tries; i++) {
     try {
-      const res = await fetch(url, opts);
+      const res = await fetch(url, freshOpts);
       if (!RETRYABLE_STATUS.has(res.status) || i === tries - 1) return res;
       lastErr = new Error(`upstream ${res.status}`);
     } catch (err) {
@@ -2736,11 +2746,12 @@ async function fetchRetry(url, opts = {}, tries = 4) {
     if (!warmingNoticeShown) { showToast('High traffic right now — connecting you to the fastest server…'); warmingNoticeShown = true; }
     await new Promise((r) => setTimeout(r, 700 * (i + 1)));
   }
-  // Origin is persistently down — try the edge mirror before giving up.
-  try {
-    const mirrorRes = await fetch(EDGE_MIRROR + new URL(url, location.origin).pathname + new URL(url, location.origin).search, opts);
-    if (mirrorRes.ok) return mirrorRes;
-  } catch (err) { /* mirror unreachable too */ }
+  if (!edgeFirst) {
+    try {
+      const mirrorRes = await fetch(EDGE_MIRROR + parsed.pathname + parsed.search, freshOpts);
+      if (mirrorRes.ok) return mirrorRes;
+    } catch (err) { /* mirror unreachable too */ }
+  }
   throw lastErr;
 }
 
@@ -4134,7 +4145,7 @@ document.body.addEventListener('click', (e) => {
   setInterval(() => {
     if (document.hidden) return;
     loadMatches().then(renderAll);
-  }, 90000);
+  }, 30000);
 
   // Automatic refresh on return: whenever the user comes back to the app
   // (phone was backgrounded/slept), silently pull fresh links + matches so
@@ -4158,7 +4169,7 @@ document.body.addEventListener('click', (e) => {
     if (epicNow > lastEpicCount) showToast(`+${epicNow - lastEpicCount} new link(s) found`);
     lastEpicCount = epicNow;
     renderAll();
-  }, 90000);
+  }, 30000);
 })();
 
 })();

@@ -8,7 +8,7 @@
 //     (streamhunt-edge worker, KV-warmed every 15 min), then to the last cached copy
 //     of any age. Users keep seeing their links even mid-outage.
 //   - everything else under /api/ (proxy, probe, telemetry): network-only — live data.
-const VERSION = 'v9';
+const VERSION = 'v10';
 const STATIC_CACHE = `sh-static-${VERSION}`;
 const SHELL_CACHE = `sh-shell-${VERSION}`;
 const API_CACHE = `sh-api-${VERSION}`;
@@ -26,9 +26,9 @@ function isCatalogRead(url) {
 
 // Origin fetch with a hard timeout so a hung origin can't stall playback of
 // cached mode; falls back gracefully on browsers without AbortSignal.timeout.
-function fetchWithTimeout(request, ms) {
-  if (!AbortSignal.timeout) return fetch(request);
-  return fetch(request, { signal: AbortSignal.timeout(ms) });
+function fetchWithTimeout(request, ms, init = {}) {
+  const opts = AbortSignal.timeout ? { ...init, signal: AbortSignal.timeout(ms) } : init;
+  return fetch(request, opts);
 }
 
 async function cachePut(cacheName, request, response) {
@@ -39,24 +39,24 @@ async function cachePut(cacheName, request, response) {
 }
 
 async function catalogHandler(request, url) {
-  // 1) Network-first: always load live up-to-date content from the server.
+  // 1) Edge + Supabase first: freshest scraped data (~1s cache) without waiting on cold origin.
   try {
-    const res = await fetchWithTimeout(request, 6000);
+    const mirrorRes = await fetchWithTimeout(MIRROR + url.pathname + url.search, 5000, { cache: 'no-store' });
+    if (mirrorRes.ok) {
+      await cachePut(API_CACHE, request, mirrorRes);
+      return mirrorRes;
+    }
+  } catch (err) { /* edge unreachable — fall back to origin */ }
+
+  // 2) Origin fallback.
+  try {
+    const res = await fetchWithTimeout(request, 6000, { cache: 'no-store' });
     if (res.ok) {
       await cachePut(API_CACHE, request, res);
       return res;
     }
     if (!RETRYABLE.has(res.status)) return res; // genuine 4xx — pass through
-  } catch (err) { /* timeout / network error — continue to fallbacks */ }
-
-  // 2) Cloudflare edge mirror (origin-first with KV fallback, CORS-enabled).
-  try {
-    const mirrorRes = await fetchWithTimeout(MIRROR + url.pathname + url.search, 6000);
-    if (mirrorRes.ok) {
-      await cachePut(API_CACHE, request, mirrorRes);
-      return mirrorRes;
-    }
-  } catch (err) { /* mirror unreachable — continue */ }
+  } catch (err) { /* timeout / network error — continue to offline floor */ }
 
   // 3) Last cached copy of any age — offline/outage floor.
   const anyCached = await caches.match(request);

@@ -2,10 +2,10 @@ name = "streamhunt-scout"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
 
-# Cron: every 5 min — mirrors Render's old epic cycle cadence.
-# 288 invocations/day, trivially inside the 100k/day free tier.
+# Cron: every 1 min — keeps Supabase + Render pool continuously fresh.
+# 1440 invocations/day, well inside the 100k/day free tier.
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/1 * * * *"]
 
 [vars]
 RENDER_INGEST_URL = "https://streamhuntapp-ecmc.onrender.com/api/v1/epic/ingest"

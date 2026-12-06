@@ -835,8 +835,8 @@ const MEMORY = {
   siteScore: new Map(), siteDead: new Map(), siteWins: new Map(),
   lastIngest: 0, lastAdded: 0, lastSource: '', cursor: 0,
 };
-const FRESH_MS = 12*60*1000;
-const STAND_DOWN_MS = 10*60*1000;
+const FRESH_MS = 3*60*1000;
+const STAND_DOWN_MS = 45*1000;
 
 function isKnownFresh(referer){
   if(!referer) return false;
@@ -1325,13 +1325,13 @@ function matchKey(title, fallback = ''){
 }
 
 // --- Cycle -------------------------------------------------------------------
-async function runCycle(env, mode = 'all'){
+async function runCycle(env, mode = 'all', force = false){
   const cfg = MODES[mode] || MODES.all;
   const deadline = Date.now() + SOFT_DEADLINE_MS;
   const footballOnly = !cfg.genres.length;
   const dueNow = countDueSites(footballOnly ? isFootballSite : null);
 
-  if(MEMORY.lastIngest && MEMORY.lastAdded > 0 && Date.now() - MEMORY.lastIngest < STAND_DOWN_MS && dueNow === 0){
+  if(!force && MEMORY.lastIngest && MEMORY.lastAdded > 0 && Date.now() - MEMORY.lastIngest < STAND_DOWN_MS && dueNow === 0){
     return { scraped:0, alive:0, ingest:0, body:'stand-down (pool fresh, all cooldowns)', source:'none', secondaryStats:null, channelStats:null };
   }
 
@@ -1492,7 +1492,8 @@ export default {
       }
       try{
         const mode = url.searchParams.get('mode') || 'all';
-        return new Response(summary(await runCycle(env, mode)), { headers:{ 'Content-Type':'text/plain' } });
+        const force = url.searchParams.get('force') === '1';
+        return new Response(summary(await runCycle(env, mode, force)), { headers:{ 'Content-Type':'text/plain' } });
       }catch(e){
         return new Response(`error: ${e && e.message}`, { status:500, headers:{ 'Content-Type':'text/plain' } });
       }

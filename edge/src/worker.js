@@ -129,6 +129,28 @@ async function nudgeOrigin(env) {
   }
 }
 
+// Debounced scout nudge: when someone opens the app and the scout hasn't run
+// in the last 45s, trigger a fresh scrape in the background so newly discovered
+// links land in Supabase ~1s after the scrape finishes.
+function nudgeScout(env, ctx) {
+  const scoutUrl = String(env.SCOUT_URL || '').trim();
+  const secret = String(env.SCOUT_SECRET || env.WORKER_SECRET || '');
+  if (!scoutUrl || !secret) return;
+  ctx.waitUntil((async () => {
+    try {
+      const last = Number(await env.CACHE.get('scout:nudge_ts')) || 0;
+      if (Date.now() - last < 45_000) return;
+      await env.CACHE.put('scout:nudge_ts', String(Date.now()));
+      await fetch(scoutUrl, {
+        headers: { 'x-worker-secret': secret, 'user-agent': 'streamhunt-edge-nudge/1.1' },
+        signal: AbortSignal.timeout(25000),
+      });
+    } catch {
+      // Background nudge failure must never affect catalog reads.
+    }
+  })());
+}
+
 function emptyFeedResponse() {
   return new Response(JSON.stringify({
     status: 'success',
@@ -248,6 +270,9 @@ async function supabaseResponse(url, env) {
 }
 
 async function serveApi(path, url, env, ctx) {
+  if (url.pathname === '/api/v1/sports/events' || url.pathname === '/api/v1/empire') {
+    nudgeScout(env, ctx);
+  }
   // Supabase first: this is the "scraped seconds ago" path.
   const configured = Boolean(sbConfig(env));
   if (configured) {

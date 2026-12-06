@@ -1612,12 +1612,12 @@ class SportsFinder {
  const json = await response.json() as any;
  return (json.events || []).map((event: any) => SportsFinder.normalizeEvent(event, league));
  }
- static async getEvents(date?: string): Promise<SportsEvent[]> {
+ static async getEvents(date?: string, forceLive = false): Promise<SportsEvent[]> {
  const normalizedDate = date && /^\d{8}$/.test(date) ? date: '';
  const cacheKey = normalizedDate || 'today';
  const cached = this.cache.get(cacheKey);
- if (cached && Date.now() - cached.at < SPORTS_CACHE_TTL) return cached.events;
- if (RENDER_CACHE_ONLY) {
+ if (!forceLive && cached && Date.now() - cached.at < SPORTS_CACHE_TTL) return cached.events;
+ if (RENDER_CACHE_ONLY && !forceLive) {
   const raw = await cacheGet(`warm:sports_events:${cacheKey}`);
   const events = raw ? JSON.parse(raw) as SportsEvent[] : [];
   if (events.length) { this.cache.set(cacheKey, { at: Date.now(), events }); return events; }
@@ -2365,11 +2365,11 @@ fastify.register(fastifyStatic, { root: FRONTEND_DIR, prefix: '/' });
 fastify.get('/api/v1/warm', async (_request, reply) => {
  const jobs: string[] = [];
  void (async () => {
-  if (await acquireWarmLock('sports_events', 120)) {
+  if (await acquireWarmLock('sports_events', 15)) {
    jobs.push('sports');
    void (async () => {
     try {
-     const fresh = await SportsFinder.getEvents();
+     const fresh = await SportsFinder.getEvents(undefined, true);
      const enriched = await SportsFinder.attachStreams(fresh);
      const json = JSON.stringify(enriched);
      memorySet(`mem:sports_events:today`, json);
@@ -2384,7 +2384,7 @@ fastify.get('/api/v1/warm', async (_request, reply) => {
    jobs.push('sections');
    void getAllLiveSections().catch((e) => console.warn(`[Warm] sections failed: ${e}`));
   }
-  if (supabaseEnabled() && await acquireWarmLock('supabase_snapshots', 240)) {
+  if (supabaseEnabled() && await acquireWarmLock('supabase_snapshots', 60)) {
    jobs.push('snapshots');
    void fastify.inject({ method: 'GET', url: '/api/v1/countries' }).catch(() => {});
    void fastify.inject({ method: 'GET', url: '/api/v1/empire?limit=600' }).catch(() => {});
@@ -2495,8 +2495,11 @@ let lastSupabaseSportsSync = 0;
 // from the write side, not lazily on a viewer's request.
 async function refreshSupabaseEvents(): Promise<void> {
  try {
-  const fresh = await SportsFinder.getEvents();
+  const fresh = await SportsFinder.getEvents(undefined, true);
   const enriched = await SportsFinder.attachStreams(fresh);
+  const json = JSON.stringify(enriched);
+  memorySet('mem:sports_events:today', json);
+  void cacheSet('warm:sports_events:today', json, 30 * 60);
   await syncEvents(enriched);
  } catch (error) { console.warn(`[Supabase] event sync failed: ${error}`); }
 }
@@ -3224,9 +3227,15 @@ fastify.post('/api/v1/epic/ingest', async (request, reply) => {
   if (RENDER_CACHE_ONLY) for (const entry of normalized) markStreamVerified(entry.url);
   const size = await EpicPool.append(normalized);
   await cacheSet('epic:worker_ts', String(Date.now()), 30 * 60);
-  void syncStreams(normalized);
-  void refreshSupabaseEvents();
-  void recordScrape({ scraped: incoming.length, alive: normalized.length, added: normalized.length, pool_size: size });
+  MEMORY_CACHE.delete('mem:empire:ALL:all:-:600:auto');
+  if (redisReady) { try { await redis.del('empire:ALL:all:-:600:auto'); } catch {} }
+  lastSupabaseEmpireSync = 0;
+  await Promise.allSettled([
+   syncStreams(normalized),
+   refreshSupabaseEvents(),
+   recordScrape({ scraped: incoming.length, alive: normalized.length, added: normalized.length, pool_size: size }),
+   fastify.inject({ method: 'GET', url: '/api/v1/empire?limit=600' })
+  ]);
   console.log(`[SCOUT] Ingested ${normalized.length} link(s) -> pool ${size}`);
   // Teach the scout what the pool already knows so it never re-scrapes a
   // page whose links are still fresh — only expired/dead/new pages.
