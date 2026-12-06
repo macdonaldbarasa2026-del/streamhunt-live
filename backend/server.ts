@@ -3436,11 +3436,14 @@ const start = async () => {
   // CF scout owns scraping. Render reads Upstash for warm cache (catalog + epic pool).
   console.log('[Mode] Render cache-read + CF scout: loading catalog & pool from Upstash Redis...');
   getAllLiveSections().catch((error) => console.warn(`Cache warmup failed: ${error}`));
-  SportsFinder.getEvents().catch((error) => console.warn(`Sports warmup failed: ${error}`));
   if (supabaseEnabled()) {
    void refreshSupabaseEvents();
-   void fastify.inject({ method: 'GET', url: '/api/v1/countries' }).catch(() => {});
-   void fastify.inject({ method: 'GET', url: '/api/v1/empire?limit=600' }).catch(() => {});
+   setTimeout(() => {
+    void fastify.inject({ method: 'GET', url: '/api/v1/countries' }).catch(() => {});
+    void fastify.inject({ method: 'GET', url: '/api/v1/empire?limit=600' }).catch(() => {});
+   }, 12_000).unref();
+  } else {
+   SportsFinder.getEvents().catch((error) => console.warn(`Sports warmup failed: ${error}`));
   }
   const poolRefresh = setInterval(() => {
    EpicPool.load().catch((e) => console.warn(`[EPIC] Pool refresh failed: ${e}`));

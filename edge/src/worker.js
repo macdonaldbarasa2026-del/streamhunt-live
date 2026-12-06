@@ -142,9 +142,24 @@ function emptyFeedResponse() {
   });
 }
 
-function snapshotResponse(payload, limit) {
+function filterEmpireRows(rows, url) {
+  const cat = (url.searchParams.get('category') || '').trim().toUpperCase();
+  const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+  let out = rows;
+  if (cat && cat !== 'ALL' && cat !== 'LIVE') {
+    out = out.filter((r) => String(r && r.category || '').toUpperCase() === cat);
+  }
+  if (q) {
+    out = out.filter((r) => `${r && r.title || ''} ${r && r.description || ''}`.toLowerCase().includes(q));
+  }
+  return out;
+}
+
+function snapshotResponse(payload, limit, filterUrl = null) {
   if (Array.isArray(payload)) {
-    const data = limit ? payload.slice(0, limit) : payload;
+    const filtered = filterUrl ? filterEmpireRows(payload, filterUrl) : payload;
+    if (filterUrl && filtered.length === 0) return null;
+    const data = limit ? filtered.slice(0, limit) : filtered;
     return new Response(JSON.stringify({
       status: 'success',
       timestamp: new Date().toISOString(),
@@ -157,8 +172,10 @@ function snapshotResponse(payload, limit) {
     });
   }
   if (payload && typeof payload === 'object') {
-    const data = Array.isArray(payload.data) && limit ? payload.data.slice(0, limit) : payload.data;
-    const body = Array.isArray(payload.data)
+    const raw = Array.isArray(payload.data) ? (filterUrl ? filterEmpireRows(payload.data, filterUrl) : payload.data) : payload.data;
+    if (filterUrl && Array.isArray(raw) && raw.length === 0) return null;
+    const data = Array.isArray(raw) && limit ? raw.slice(0, limit) : raw;
+    const body = Array.isArray(data)
       ? { ...payload, source: payload.source || 'supabase', count: data.length, data }
       : payload;
     return new Response(JSON.stringify(body), {
@@ -180,14 +197,10 @@ function hasUnsupportedEventFilters(url) {
 }
 
 function hasUnsupportedEmpireFilters(url) {
-  const cat = (url.searchParams.get('category') || '').trim().toUpperCase();
   const country = (url.searchParams.get('country') || '').trim().toLowerCase();
-  const q = (url.searchParams.get('q') || '').trim();
   const epic = (url.searchParams.get('epic') || '').trim().toLowerCase();
   return Boolean(
-    (cat && cat !== 'ALL') ||
     (country && country !== 'all') ||
-    q ||
     epic === 'live' ||
     epic === 'off'
   );
@@ -223,7 +236,7 @@ async function supabaseResponse(url, env) {
     const payload = await sbRpc(env, 'get_snapshot', { p_kind: 'empire', p_max_age_seconds: snapMax });
     if (!payload) return null;
     const limit = url.searchParams.get('limit') ? Math.min(1000, numeric(url.searchParams.get('limit'), 600)) : 0;
-    return snapshotResponse(payload, limit);
+    return snapshotResponse(payload, limit, url);
   }
 
   if (url.pathname === '/api/v1/countries') {
@@ -249,7 +262,7 @@ async function serveApi(path, url, env, ctx) {
   }
 
   // Fallback: live origin first, then KV stale-while-revalidate.
-  const freshOrigin = await originFetch(env, path, 6000);
+  const freshOrigin = await originFetch(env, path, 10000);
   if (freshOrigin.ok && freshOrigin.body) {
     ctx.waitUntil(kvPutJson(env, path, freshOrigin.body));
     return new Response(freshOrigin.body, {
