@@ -3230,12 +3230,27 @@ fastify.post('/api/v1/epic/ingest', async (request, reply) => {
   MEMORY_CACHE.delete('mem:empire:ALL:all:-:600:auto');
   if (redisReady) { try { await redis.del('empire:ALL:all:-:600:auto'); } catch {} }
   lastSupabaseEmpireSync = 0;
+  const cachedEventsRaw = memoryGet('mem:sports_events:today') || await cacheGet('warm:sports_events:today');
+  const fastEventSync = cachedEventsRaw ? (async () => {
+   try {
+    const events = JSON.parse(cachedEventsRaw) as SportsEvent[];
+    if (Array.isArray(events) && events.length) {
+     await mergeEpicServers(events);
+     const json = JSON.stringify(events);
+     memorySet('mem:sports_events:today', json);
+     void cacheSet('warm:sports_events:today', json, 30 * 60);
+     await syncEvents(events);
+     return;
+    }
+   } catch {}
+   void refreshSupabaseEvents();
+  })() : (void refreshSupabaseEvents(), Promise.resolve());
   await Promise.allSettled([
    syncStreams(normalized),
-   refreshSupabaseEvents(),
-   recordScrape({ scraped: incoming.length, alive: normalized.length, added: normalized.length, pool_size: size }),
-   fastify.inject({ method: 'GET', url: '/api/v1/empire?limit=600' })
+   fastEventSync,
+   recordScrape({ scraped: incoming.length, alive: normalized.length, added: normalized.length, pool_size: size })
   ]);
+  void fastify.inject({ method: 'GET', url: '/api/v1/empire?limit=600' }).catch(() => {});
   console.log(`[SCOUT] Ingested ${normalized.length} link(s) -> pool ${size}`);
   // Teach the scout what the pool already knows so it never re-scrapes a
   // page whose links are still fresh — only expired/dead/new pages.
