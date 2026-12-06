@@ -17,6 +17,13 @@ services:
         sync: false
       - key: WORKER_SECRET
         sync: false
+      # Supabase publishable key + write token (write RPCs in schema.sql)
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_WRITE_TOKEN
+        sync: false
       - key: TCP_PORT
         value: "30001"       # internal only on Render (10000 is reserved by Render); HTTP is the public path
       - key: STREAMS_PER_CATEGORY

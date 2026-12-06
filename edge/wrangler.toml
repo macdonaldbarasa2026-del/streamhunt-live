@@ -2,13 +2,18 @@ name = "streamhunt-edge"
 main = "src/worker.js"
 compatibility_date = "2026-11-01"
 
-# Keep-warm floor: refresh edge KV copies of shell + catalog APIs.
-# 96 invocations/day x ~4 entries, well inside the free tier.
+# Keep-warm floor: refresh fallback KV copies of shell + catalog APIs.
+# Supabase is read live (no cache), so freshness no longer waits for this cron.
 [triggers]
 crons = ["*/15 * * * *"]
 
 [vars]
 ORIGIN = "https://streamhuntapp-ecmc.onrender.com"
+SUPABASE_URL = "https://zvkxklfsosaxpfukbuth.supabase.co"
+# anon key is public by design but keep it as a secret so it can be rotated:
+#   wrangler secret put SUPABASE_ANON_KEY
+FEED_MAX_AGE_SECONDS = "600"       # hard ceiling: streams older than this are never served
+SNAPSHOT_MAX_AGE_SECONDS = "600"   # empire/countries snapshot max age
 
 [[kv_namespaces]]
 binding = "CACHE"

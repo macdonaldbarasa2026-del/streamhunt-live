@@ -11,6 +11,7 @@ import dns from 'dns/promises';
 import util from 'util';
 import fs from 'fs';
 import { deepHarvest, type HarvestedStream } from './deep-scraper';
+import { syncEvents, syncStreams, recordHealth, saveSnapshot, recordScrape, supabaseEnabled } from './supabase';
 
 // --- CONFIGURATION ---
 const PORT = Number(process.env.PORT || 3000);
@@ -2373,6 +2374,7 @@ fastify.get('/api/v1/warm', async (_request, reply) => {
      const json = JSON.stringify(enriched);
      memorySet(`mem:sports_events:today`, json);
      void cacheSet('warm:sports_events:today', json, 30 * 60);
+     await syncEvents(enriched);
     } catch (e) { console.warn(`[Warm] sports failed: ${e}`); }
    })();
   }
@@ -2381,6 +2383,11 @@ fastify.get('/api/v1/warm', async (_request, reply) => {
   if (!memSections && !freshSections && await acquireWarmLock('live_sections', 300)) {
    jobs.push('sections');
    void getAllLiveSections().catch((e) => console.warn(`[Warm] sections failed: ${e}`));
+  }
+  if (supabaseEnabled() && await acquireWarmLock('supabase_snapshots', 240)) {
+   jobs.push('snapshots');
+   void fastify.inject({ method: 'GET', url: '/api/v1/countries' }).catch(() => {});
+   void fastify.inject({ method: 'GET', url: '/api/v1/empire?limit=600' }).catch(() => {});
   }
  })();
  return { status: 'success', timestamp: new Date().toISOString(), warmed: jobs.length ? jobs : 'hot' };
@@ -2411,9 +2418,14 @@ fastify.post('/api/v1/ad-metric', async (request, reply) => {
 });
 
 // 1. Countries
+let lastSupabaseCountriesSync = 0;
 fastify.get('/api/v1/countries', async (_request, reply) => {
  try {
  const countries = await IptvCatalog.listCountries();
+ if (supabaseEnabled() && Date.now() - lastSupabaseCountriesSync > 120_000) {
+  lastSupabaseCountriesSync = Date.now();
+  void saveSnapshot('countries', countries);
+ }
  return { status: 'success', timestamp: new Date().toISOString(), count: countries.length, data: countries };
  } catch (error) { console.error(error); reply.code(500).send({ status: 'error', message: 'Unable to load countries' }); }
 });
@@ -2477,6 +2489,18 @@ fastify.get('/api/v1/sports/sources', async (_request, reply) => {
   }
 });
 
+let lastSupabaseSportsSync = 0;
+// Called after every scout ingest and every warm cycle: clients now read the
+// edge (Supabase) instead of this route, so freshness stamps must be pushed
+// from the write side, not lazily on a viewer's request.
+async function refreshSupabaseEvents(): Promise<void> {
+ try {
+  const fresh = await SportsFinder.getEvents();
+  const enriched = await SportsFinder.attachStreams(fresh);
+  await syncEvents(enriched);
+ } catch (error) { console.warn(`[Supabase] event sync failed: ${error}`); }
+}
+
 fastify.get('/api/v1/sports/events', async (request, reply) => {
  try {
  const { q, sport, league, state, date, limit, network, broadcaster } = request.query as { q?: string; sport?: string; league?: string; state?: 'live' | 'upcoming' | 'finished' | 'all'; date?: string; limit?: string; network?: string; broadcaster?: string };
@@ -2534,6 +2558,12 @@ fastify.get('/api/v1/sports/events', async (request, reply) => {
  }
  }
  } catch (error) { console.log(`[Health] demotion skipped: ${error}`); }
+ // Push the freshest copy to Supabase so the edge can serve it instantly.
+ // Debounced: a busy viewer must not turn every poll into a write.
+ if (supabaseEnabled() && Date.now() - lastSupabaseSportsSync > 10_000) {
+  lastSupabaseSportsSync = Date.now();
+  void syncEvents(events);
+ }
  return { status: 'success', timestamp: new Date().toISOString(), count: events.length, data: events };
  } catch (error) { console.error(error); reply.code(500).send({ status: 'error', message: 'Unable to load sports events' }); }
 });
@@ -2870,6 +2900,7 @@ fastify.post('/api/v1/stream-report', async (request, reply) => {
  if (!body.url || !/^https?:\/\//i.test(body.url)) return reply.code(400).send({ status: 'error', message: 'Invalid or missing url' });
  const faultScore = healthFaultScore(body.stats);
  if (faultScore > 0) await healthRecord(body.url, faultScore);
+ void recordHealth(body.url, 'client-report', { referer: body.referer || '', ua: body.ua || '', title: body.title || '', stats: body.stats || null, faultScore });
  await policeLoad();
  await policeAdd(body.url, 'client-report', { referer: body.referer, ua: body.ua, title: body.title });
  doctorCounters.reported++;
@@ -3193,6 +3224,9 @@ fastify.post('/api/v1/epic/ingest', async (request, reply) => {
   if (RENDER_CACHE_ONLY) for (const entry of normalized) markStreamVerified(entry.url);
   const size = await EpicPool.append(normalized);
   await cacheSet('epic:worker_ts', String(Date.now()), 30 * 60);
+  void syncStreams(normalized);
+  void refreshSupabaseEvents();
+  void recordScrape({ scraped: incoming.length, alive: normalized.length, added: normalized.length, pool_size: size });
   console.log(`[SCOUT] Ingested ${normalized.length} link(s) -> pool ${size}`);
   // Teach the scout what the pool already knows so it never re-scrapes a
   // page whose links are still fresh — only expired/dead/new pages.
@@ -3243,6 +3277,13 @@ fastify.get('/api/v1/deep-scan', async (request, reply) => {
 // 8. EMPIRE ENGINE — one unified feed for the whole app:
 //    Channels (TV) + Sports (catalog + EpicSport decrypted deep-links) + Music + Live.
 //    Filters dead streams, supports search/country/category/limit. Proxy-ready URLs.
+let lastSupabaseEmpireSync = 0;
+function maybeSyncEmpireSnapshot(wanted: string, countryKey: string, query: string, epicMode: string, data: LiveSection[]): void {
+ if (wanted === 'ALL' && !countryKey && !query && epicMode !== 'live' && supabaseEnabled() && Date.now() - lastSupabaseEmpireSync > 120_000) {
+  lastSupabaseEmpireSync = Date.now();
+  void saveSnapshot('empire', data);
+ }
+}
 fastify.get('/api/v1/empire', async (request, reply) => {
  try {
  const { category, country, q, limit, epic } = request.query as { category?: string; country?: string; q?: string; limit?: string; epic?: string };
@@ -3256,9 +3297,9 @@ fastify.get('/api/v1/empire', async (request, reply) => {
  const empireMemKey = `mem:${cacheKey}`;
  if (epicMode !== 'live') {
   const memHit = memoryGet(empireMemKey);
-  if (memHit) { try { const parsed = JSON.parse(memHit) as LiveSection[]; if (Array.isArray(parsed) && parsed.length) return { status: 'success', source: 'mem-cache', timestamp: new Date().toISOString(), count: parsed.length, data: parsed }; } catch {} }
+  if (memHit) { try { const parsed = JSON.parse(memHit) as LiveSection[]; if (Array.isArray(parsed) && parsed.length) { maybeSyncEmpireSnapshot(wanted, countryKey, query, epicMode, parsed); return { status: 'success', source: 'mem-cache', timestamp: new Date().toISOString(), count: parsed.length, data: parsed }; } } catch {} }
   const cached = await cacheGet(cacheKey);
- if (cached) { try { const parsed = JSON.parse(cached) as LiveSection[]; if (Array.isArray(parsed) && parsed.length) return { status: 'success', source: 'cache', timestamp: new Date().toISOString(), count: parsed.length, data: parsed }; } catch {} }
+ if (cached) { try { const parsed = JSON.parse(cached) as LiveSection[]; if (Array.isArray(parsed) && parsed.length) { maybeSyncEmpireSnapshot(wanted, countryKey, query, epicMode, parsed); return { status: 'success', source: 'cache', timestamp: new Date().toISOString(), count: parsed.length, data: parsed }; } } catch {} }
  }
 
   const parts: LiveSection[] = [];
@@ -3354,6 +3395,7 @@ fastify.get('/api/v1/empire', async (request, reply) => {
  const data = [...dedup.values()].slice(0, take);
  await cacheSet(cacheKey, JSON.stringify(data), 120);
  memorySet(empireMemKey, JSON.stringify(data));
+ maybeSyncEmpireSnapshot(wanted, countryKey, query, epicMode, data);
  return { status: 'success', source: 'live', timestamp: new Date().toISOString(), count: data.length, data };
  } catch (error) {
  const stale = epicMode !== 'live' ? memoryGet(empireMemKey, true) : null;
@@ -3395,6 +3437,11 @@ const start = async () => {
   console.log('[Mode] Render cache-read + CF scout: loading catalog & pool from Upstash Redis...');
   getAllLiveSections().catch((error) => console.warn(`Cache warmup failed: ${error}`));
   SportsFinder.getEvents().catch((error) => console.warn(`Sports warmup failed: ${error}`));
+  if (supabaseEnabled()) {
+   void refreshSupabaseEvents();
+   void fastify.inject({ method: 'GET', url: '/api/v1/countries' }).catch(() => {});
+   void fastify.inject({ method: 'GET', url: '/api/v1/empire?limit=600' }).catch(() => {});
+  }
   const poolRefresh = setInterval(() => {
    EpicPool.load().catch((e) => console.warn(`[EPIC] Pool refresh failed: ${e}`));
   }, 5 * 60 * 1000);
