@@ -1,21 +1,30 @@
-// StreamHunt Scout v3.2 — Cloudflare Worker
-// Football-first + full channel catalog (sport, movies, series, music, news, kids, docs, entertainment)
-//
-// Phase order (tested): index -> football -> epic fallback -> sport channels ->
-// extra channels -> secondary -> resolve -> probe -> ingest.
-// Budget: 49 subrequests, 1 reserved for ingest. Every fetch is charged.
-//
+//streamhunt v4.0
+//powerfull fetcher and scrabber
 // INGEST CONTRACT (unchanged):
 //   POST env.RENDER_INGEST_URL  header x-worker-secret  body {entries:[entry]}
 //   entry = {url,title,logo,group,tvgId,country,userAgent,referer,clearkey}
 //   /run -> x-worker-secret -> text/plain summary
+//
+// v3.3 additions (free-tier safe, no contract change):
+//   - segment camouflage sniffing (RIFF/WEBP+EXIF, PNG+kwLn) so image-wrapped
+//     MPEG-TS is not marked dead by the probe
+//   - DaddyLive full player-route matrix + extra embed families
+//   - ppv.st category anchors + mirrors.st discovery
+//   - embed.st GOAT /fetch (protobuf) with optional wasm unlock, embed-URL fallback
 
 const GATEWAY = 'https://epicsport.me';
-const MIRRORS = ['https://epicsport.live', 'http://ww19.epicsport.me', 'https://epic-sports.live', 'https://vipleague.im'];
+const MIRRORS = ['https://epicsport.live', 'http://ww19.epicsport.me', 'https://epic-sports.live'];
+const MIRROR_INDEX = 'https://mirrors.st/';
+const DL_BASES = ['https://dlive.sx', 'https://thedaddy.pk', 'https://thedaddy.li'];
 const CATEGORY_PATHS = ['', 'football', 'soccer', 'live', 'cricket', 'basketball', 'nfl', 'hockey', 'tennis', 'motorsport', 'boxing'];
+const PPV_CATEGORY_ANCHORS = ['#26', '#34', '#37', '#39', '#42', '#47', '#63', '#66', '#14'];
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
-// --- BUDGET ---
+// DaddyLive player routes. Path shape: /{route}/stream-{id}.php
+const DL_PLAYER_ROUTES = ['stream', 'cast', 'watch', 'plus', 'casting', 'player', 'hub'];
+const DL_EXTRA_FAMILIES = ['watchextra', 'watchstreamed', 'watchlivelive'];
+
+// --- BUDGET (free tier: 50 subrequests hard cap) ---
 const TOTAL_SUBREQUEST_LIMIT = 49;
 const PROBE_RESERVE = 12;
 const CHANNEL_RESERVE = 5;
@@ -32,6 +41,8 @@ const MAX_DECODED_URLS = 120;
 const MAX_RESULTS = 110;
 const SOFT_DEADLINE_MS = 24000;
 const DEFAULT_TZ_OFFSET_MIN = 0;
+const MAX_PLAYERS_PER_CHANNEL = 3;
+const SNIFF_BYTES = 512;
 
 // --- MODES ---
 const MODES = {
@@ -146,11 +157,14 @@ function extractMatch(html, pageUrl, tzOffsetMinutes = DEFAULT_TZ_OFFSET_MIN){
 }
 
 // --- URL --------------------------------------------------------------------
+const SEGMENT_HOSTS = /(?:strmd\.st|sleepercdn|tiktokcdn|hls\.st|biboguv|sytes\.net|hdm1\.net|poocloud)/i;
+
 const isStreamUrl = (url) => {
   const v = String(url||'').toLowerCase();
   if(!/^https?:\/\//.test(v)) return false;
-  if(/\.(jpg|jpeg|png|gif|css|js|woff2?|ttf|svg|ico)(\?|$)/.test(v)) return false;
+  if(/\.(jpg|jpeg|gif|css|js|woff2?|ttf|svg|ico)(\?|$)/.test(v)) return false;
   if(/\.(m3u8|mpd|mp4|mkv|mov|avi|webm|ts|aac|flv|ogv)(\?|$)/.test(v)) return true;
+  if(/\.(png|webp)(\?|$)/.test(v) && SEGMENT_HOSTS.test(v)) return true;
   return /[?&](?:type|format|ext|mime)=(?:hls|m3u8|mp4|dash|mpd)\b/i.test(v);
 };
 const isEmbedUrl = (url) => {
@@ -316,6 +330,63 @@ function rotN(s, n){
     const base = c <= 'Z' ? 65 : 97;
     return String.fromCharCode(((c.charCodeAt(0) - base + n + 26) % 26) + base);
   });
+}
+
+// --- SEGMENT CAMOUFLAGE SNIFF ------------------------------------------------
+// Two known wrappers around MPEG-TS. Header-only, no inflation, no CPU cost.
+//   WEBP : RIFF....WEBP, then a chunk walk to an EXIF/exif chunk. TS length is
+//          floored to a multiple of 188 from the chunk size.
+//   PNG  : 8-byte signature, then a chunk walk for kwLn (TS length) and KWP1.
+// Both are only reached when the content-type is an image, so ordinary
+// thumbnails cost nothing.
+const PNG_SIG = [0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a];
+function ascii(b, off, len){
+  let s = '';
+  for(let i=0;i<len;i++) s += String.fromCharCode(b[off+i] || 0);
+  return s;
+}
+function sniffSegmentWrap(bytes){
+  if(bytes.length < 16) return null;
+
+  if(ascii(bytes,0,4) === 'RIFF' && ascii(bytes,8,4) === 'WEBP'){
+    let off = 12;
+    while(off + 8 <= bytes.length){
+      const tag = ascii(bytes, off, 4);
+      const size = bytes[off+4] | (bytes[off+5]<<8) | (bytes[off+6]<<16) | (bytes[off+7]<<24);
+      if(tag === 'EXIF' || tag === 'exif'){
+        return { kind: 'webp', tsBytes: Math.floor(size / 188) * 188 };
+      }
+      const next = off + 8 + size + (size & 1);
+      if(next <= off || next > bytes.length) break;
+      off = next;
+    }
+    return null;
+  }
+
+  let png = true;
+  for(let i=0;i<8;i++) if(bytes[i] !== PNG_SIG[i]){ png = false; break; }
+  if(!png) return null;
+
+  let off = 8, hasKwp = false, kwLen = 0;
+  while(off + 8 <= bytes.length){
+    const len = (bytes[off]<<24) | (bytes[off+1]<<16) | (bytes[off+2]<<8) | bytes[off+3];
+    const type = ascii(bytes, off+4, 4);
+    if(type === 'kwLn'){
+      kwLen = (bytes[off+8]<<24) | (bytes[off+9]<<16) | (bytes[off+10]<<8) | bytes[off+11];
+    }
+    if(type === 'KWP1') hasKwp = true;
+    if(type === 'IDAT' || type === 'IEND') break;
+    const next = off + 12 + len;
+    if(next <= off) break;
+    off = next;
+  }
+  if(kwLen || hasKwp) return { kind: 'png', tsBytes: kwLen || 0 };
+  return null;
+}
+function hasTsSync(bytes){
+  for(let i=0;i+188<=bytes.length;i+=188) if(bytes[i] === 0x47 && bytes[i+188] === 0x47) return true;
+  for(let i=0;i<Math.min(bytes.length,64);i++) if(bytes[i] === 0x47) return true;
+  return false;
 }
 
 // --- MD5 (RFC 1321) ----------------------------------------------------------
@@ -722,6 +793,129 @@ function extractPlayerConfigs(text, seen, push){
   }
 }
 
+// --- embed.st GOAT -----------------------------------------------------------
+// POST protobuf {1:source, 2:id, 3:stream} to /fetch, read the goat header.
+// Without the lock.wasm unlock the ciphertext is opaque, so the embed URL is
+// emitted instead. Both paths keep the source usable.
+function protoVarint(n){
+  const out = [];
+  let v = n >>> 0;
+  while(v > 0x7f){ out.push((v & 0x7f) | 0x80); v >>>= 7; }
+  out.push(v);
+  return Uint8Array.from(out);
+}
+function protoFieldStr(field, value){
+  const body = new TextEncoder().encode(value);
+  const tag = Uint8Array.of((field << 3) | 2);
+  const len = protoVarint(body.length);
+  const out = new Uint8Array(tag.length + len.length + body.length);
+  out.set(tag, 0); out.set(len, tag.length); out.set(body, tag.length + len.length);
+  return out;
+}
+function encodeGoatBody(source, id, stream){
+  const parts = [protoFieldStr(1, source), protoFieldStr(2, id), protoFieldStr(3, stream)];
+  const total = parts.reduce((n,p)=>n+p.length,0);
+  const out = new Uint8Array(total);
+  let o = 0;
+  for(const p of parts){ out.set(p, o); o += p.length; }
+  return out;
+}
+function parseEmbedSlot(embedUrl){
+  try{
+    const p = new URL(embedUrl);
+    if(!/(^|\.)embed\.st$/i.test(p.hostname)) return null;
+    const seg = p.pathname.match(/^\/embed\/([^/]+)\/([^/]+)\/([^/?#]+)/);
+    if(!seg) return null;
+    return { origin: p.origin, source: seg[1], id: seg[2], stream: seg[3], embedUrl: embedUrl.split('?')[0] };
+  }catch{ return null; }
+}
+async function goatFetch(embedUrl, budget){
+  const slot = parseEmbedSlot(embedUrl);
+  if(!slot) return null;
+  if(!budget.spend('goat:' + slot.id.slice(0,24))) return null;
+  try{
+    const res = await fetch(slot.origin + '/fetch', {
+      method: 'POST',
+      headers: {
+        'User-Agent': UA,
+        'Content-Type': 'application/octet-stream',
+        'Origin': slot.origin,
+        'Referer': slot.embedUrl,
+        'Accept': '*/*',
+      },
+      body: encodeGoatBody(slot.source, slot.id, slot.stream),
+      signal: AbortSignal.timeout(9000),
+    });
+    if(!res.ok) return null;
+    const goat = res.headers.get('goat');
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if(!goat || bytes.length < 16) return null;
+    return { slot, goat, bytes };
+  }catch{ return null; }
+}
+// Best-effort wasm unlock. Import names are build-specific, so unknown ones
+// resolve to inert stubs through a proxy; on any failure the caller keeps the
+// embed URL.
+async function goatUnlock(goat, slot, budget){
+  if(!budget.spend('wasm:' + slot.id.slice(0,20))) return '';
+  let bytes;
+  try{
+    const r = await fetch(slot.origin + '/js/wasm/lock.wasm', {
+      headers: { 'User-Agent': UA, 'Referer': slot.embedUrl },
+      signal: AbortSignal.timeout(9000),
+    });
+    if(!r.ok) return '';
+    bytes = await r.arrayBuffer();
+  }catch{ return ''; }
+
+  let found = '';
+  const bg = {
+    __wbg_fetch_e6e8e0a221783759: (_w, req) => {
+      const href = String(req?.url || '');
+      if(href.includes('/fetch')) return Promise.resolve(new Response(goat.bytes, { headers: { goat: goat.goat } }));
+      if(href.includes('.m3u8')){ found = href; return Promise.resolve(new Response('#EXTM3U\n#EXT-X-VERSION:3\n')); }
+      return Promise.resolve(new Response('', { status: 404 }));
+    },
+    __wbg_instanceof_Window_ed49b2db8df90359: () => 1,
+    __wbg_instanceof_Document_50f5ff170c1a7826: () => 1,
+    __wbg_instanceof_Response_ee1d54d79ae41977: () => 1,
+    __wbg_instanceof_Promise_0094681e3519d6ec: () => 1,
+    __wbg_eval_3f0b9f0cbaf45a34: (c) => { try{ return eval(String(c)); }catch{ return null; } },
+    __wbg_static_accessor_GLOBAL_THIS_e628e89ab3b1c95f: () => globalThis,
+    __wbg_static_accessor_SELF_a621d3dfbb60d0ce: () => globalThis,
+    __wbg_static_accessor_GLOBAL_12837167ad935116: () => globalThis,
+    __wbg_static_accessor_WINDOW_f8727f0cf888e0bd: () => globalThis,
+    __wbg_queueMicrotask_5bb536982f78a56f: (fn) => { try{ queueMicrotask(fn); }catch{} return 0; },
+    __wbg_queueMicrotask_0aa0a927f78f5d98: (fn) => { try{ queueMicrotask(fn); }catch{} return 0; },
+  };
+  const stub = () => 0;
+  const wrap = (o) => new Proxy(o, { get: (t, k) => (k in t ? t[k] : stub) });
+
+  let inst;
+  try{
+    const mod = await WebAssembly.instantiate(bytes, { './locked_bg.js': wrap(bg), wbg: wrap({}) });
+    inst = mod.instance || mod;
+  }catch{ return ''; }
+
+  const ex = inst.exports || {};
+  if(!ex.memory) return '';
+  const enc = new TextEncoder();
+  const put = (str) => {
+    const b = enc.encode(str);
+    const p = ex.__wbindgen_malloc ? ex.__wbindgen_malloc(b.length) : 0;
+    new Uint8Array(ex.memory.buffer, p, b.length).set(b);
+    return [p, b.length];
+  };
+  try{
+    if(ex.init_wasm) await ex.init_wasm();
+    if(ex.set_stream_jw){
+      const a = put(slot.source), b = put(slot.id), c = put(slot.stream);
+      await ex.set_stream_jw(a[0], a[1], b[0], b[1], c[0], c[1]);
+    }
+  }catch{}
+  return found;
+}
+
 // --- Page extraction ---------------------------------------------------------
 function extractFromPage(html, pageUrl, depth, ctx){
   if(depth > MAX_RECURSE) return;
@@ -769,6 +963,7 @@ function extractFromPage(html, pageUrl, depth, ctx){
     const c = decodeEntities(String(raw).replace(/&amp;/g,'&'));
     if(!c) return;
     if(isStreamUrl(c)){ pushStream(c, clearkey); return; }
+    if(parseEmbedSlot(toAbs(c, pageUrl) || '')) ctx.goats.add(toAbs(c, pageUrl));
     if(isEmbedUrl(c)) ctx.recurse(c);
   };
 
@@ -833,7 +1028,7 @@ function newCycleBudget(limit = TOTAL_SUBREQUEST_LIMIT){
 const MEMORY = {
   known: new Map(), pageYield: new Map(),
   siteScore: new Map(), siteDead: new Map(), siteWins: new Map(),
-  lastIngest: 0, lastAdded: 0, lastSource: '', cursor: 0,
+  lastIngest: 0, lastAdded: 0, lastSource: '', cursor: 0, playerCursor: 0,
 };
 const FRESH_MS = 3*60*1000;
 const STAND_DOWN_MS = 45*1000;
@@ -859,15 +1054,14 @@ function updateMemoryFromResponse(res, source){
 }
 
 // --- Sources -----------------------------------------------------------------
-// kind: index = fixture listing | channel = channel catalogue | api = json
 const PRIMARY_SOURCES = [
   { name:'PPV', kind:'index', sport:'football', region:'int',
-    urls:['https://ppv.st/', 'https://ppv.st/#34'],
+    urls:['https://ppv.st/', ...PPV_CATEGORY_ANCHORS.map(a=>'https://ppv.st/' + a)],
     linkRe:/\/(?:live)\/([a-z0-9-]+)\/(\d{4}-\d{2}-\d{2})\/([a-z0-9-]+)/gi,
     channelRe:/\/(?:live)\/(247-[a-z0-9-]+|[a-z0-9-]+-\d{3,})/gi },
   { name:'DaddyLive', kind:'channel', region:'uk',
-    urls:['https://thedaddy.li/24-7-channels.php', 'https://thedaddy.li/'],
-    linkRe:/watch(?:extra)?\.php\?id=(\d+)/gi },
+    urls:DL_BASES.map(b=>b + '/24-7-channels.php'),
+    linkRe:/watch(?:extra|streamed|livelive)?\.php\?id=(\d+)/gi },
   { name:'StreamFree', kind:'index', sport:'football', region:'us',
     urls:['https://strmfree.pk/', 'https://strmfree.link/'],
     linkRe:/\/player\/(soccer|football)\/([a-z0-9-]+)/gi },
@@ -1072,8 +1266,11 @@ async function probe(entry, budget){
         if(budget.remaining() > 1 && budget.spend('probe2:' + entry.url.slice(0,40))){
           const g = await fetch(entry.url, { headers:h, redirect:'follow', signal: AbortSignal.timeout(7000) });
           if(g.ok){
-            const head = (await g.text()).slice(0,800);
+            const buf = new Uint8Array(await g.arrayBuffer());
+            const head = utf8(buf.subarray(0, 800));
             if(/#EXTM3U|#EXT-X|\.mpd|<MPD/i.test(head)) return { tier: 1, reason: 'hls-text' };
+            const wrap = sniffSegmentWrap(buf.subarray(0, SNIFF_BYTES));
+            if(wrap && (wrap.tsBytes || hasTsSync(buf.subarray(0, SNIFF_BYTES)))) return { tier: 0, reason: 'ts-' + wrap.kind };
             if(/video/i.test(g.headers.get('content-type') || '')) return { tier: 0, reason: 'video-get' };
           }
         }
@@ -1088,8 +1285,11 @@ async function probe(entry, budget){
         redirect:'follow', signal: AbortSignal.timeout(7000),
       });
       if(g.ok){
-        const head = (await g.text()).slice(0,800);
+        const buf = new Uint8Array(await g.arrayBuffer());
+        const head = utf8(buf.subarray(0, 800));
         if(/#EXTM3U|#EXT-X|\.mpd|<MPD/i.test(head)) return { tier: 1, reason: 'hls-text-get' };
+        const wrap = sniffSegmentWrap(buf.subarray(0, SNIFF_BYTES));
+        if(wrap && (wrap.tsBytes || hasTsSync(buf.subarray(0, SNIFF_BYTES)))) return { tier: 0, reason: 'ts-' + wrap.kind + '-get' };
         if(/video|mpegurl|dash/i.test(g.headers.get('content-type') || '')) return { tier: 0, reason: 'video-get' };
       }
     }catch{}
@@ -1105,6 +1305,20 @@ function rankLink(href, m){
   const r = LEAGUE_RANK.has(league) ? LEAGUE_RANK.get(league) : 90;
   const today = new Date().toISOString().slice(0,10);
   return r + (href.includes(today) ? -50 : 0);
+}
+
+// DaddyLive player matrix: one id becomes up to MAX_PLAYERS_PER_CHANNEL URLs
+// across rotating routes, because embed families fail independently.
+function expandDlRoutes(base, id){
+  const out = [];
+  const start = MEMORY.playerCursor % DL_PLAYER_ROUTES.length;
+  for(let i=0;i<DL_PLAYER_ROUTES.length;i++){
+    const route = DL_PLAYER_ROUTES[(start + i) % DL_PLAYER_ROUTES.length];
+    out.push(`${base}/${route}/stream-${id}.php`);
+  }
+  for(const fam of DL_EXTRA_FAMILIES) out.push(`${base}/${fam}.php?id=${id}`);
+  MEMORY.playerCursor = (MEMORY.playerCursor + 1) % DL_PLAYER_ROUTES.length;
+  return out.slice(0, MAX_PLAYERS_PER_CHANNEL + DL_EXTRA_FAMILIES.length);
 }
 
 async function scrapePrimaries(budget, deadline, wantFootball, allowedGenres){
@@ -1130,7 +1344,15 @@ async function scrapePrimaries(budget, deadline, wantFootball, allowedGenres){
       if(!html || html.length < 300) continue;
 
       if(src.kind === 'channel'){
-        for(const a of parseChannelAnchors(html, u, src.linkRe)) addChannel(a);
+        const base = u.replace(/\/24-7-channels\.php$/, '');
+        const ids = new Set();
+        for(const a of parseChannelAnchors(html, u, src.linkRe)) ids.add(a.url.match(/id=(\d+)/)?.[1]);
+        for(const id of ids){
+          if(!id) continue;
+          for(const routeUrl of expandDlRoutes(base, id)){
+            addChannel({ url: routeUrl, label: 'Channel ' + id, genre: classifyChannel('') });
+          }
+        }
         continue;
       }
       if(wantFootball){
@@ -1159,6 +1381,23 @@ async function scrapePrimaries(budget, deadline, wantFootball, allowedGenres){
   return { matches, channels };
 }
 
+// Mirror discovery: mirrors.st lists the current host set. One fetch, cached
+// in memory for the cycle, so a dead gateway self-heals.
+async function discoverMirrors(budget){
+  if(!budget.spend('mirrors')) return [];
+  try{
+    const res = await fetch(MIRROR_INDEX, { headers: baseHeaders(''), redirect:'follow', signal: AbortSignal.timeout(8000) });
+    if(!res.ok) return [];
+    const html = await res.text();
+    const hosts = new Set();
+    for(const m of html.matchAll(/https?:\/\/(?:[\w-]+\.)*(?:ppv|strmfree|tim-streams|pitsport|thedaddy|dlive|epicsport)[\w.-]*/gi)){
+      const h = m[0].replace(/\/$/, '');
+      if(/^https?:\/\/[\w.-]+$/.test(h)) hosts.add(h);
+    }
+    return [...hosts].slice(0, 8);
+  }catch{ return []; }
+}
+
 async function deepFetch(urls, siteName, region, budget, results, epicEmptyMatches, cookie, floor, deadline, channel){
   const visited = new Set();
   const pending = [];
@@ -1167,7 +1406,7 @@ async function deepFetch(urls, siteName, region, budget, results, epicEmptyMatch
   const makeCtx = (pageUrl, depth) => ({
     siteName,
     country: region || '',
-    results, visited, depth,
+    results, visited, depth, goats: new Set(),
     genre: channel ? channel.genre : '',
     channelLabel: channel ? channel.label : '',
     meta: { matchTitle: '', entryTitle: '' },
@@ -1180,7 +1419,9 @@ async function deepFetch(urls, siteName, region, budget, results, epicEmptyMatch
         const r = await fetchDocument(u, pageUrl, budget, cookie || '');
         if(!r) return;
         const t = await r.text();
-        extractFromPage(t, u, depth + 1, makeCtx(u, depth + 1));
+        const c = makeCtx(u, depth + 1);
+        extractFromPage(t, u, depth + 1, c);
+        await drainGoats(c, budget);
       })().catch(e=>{ budget.log.push('RECURSE ' + (e && e.message)); });
       pending.push(p);
     },
@@ -1203,6 +1444,7 @@ async function deepFetch(urls, siteName, region, budget, results, epicEmptyMatch
       const match = extractMatch(html, url);
       ctx.meta.matchTitle = (match.live ? '[LIVE] ' : '') + match.title;
       extractFromPage(html, url, 0, ctx);
+      await drainGoats(ctx, budget);
       const gained = results.size - size0;
       gainedTotal += gained;
       MEMORY.pageYield.set(url, gained);
@@ -1214,6 +1456,7 @@ async function deepFetch(urls, siteName, region, budget, results, epicEmptyMatch
       ctx.genre = item.genre || channel.genre;
       ctx.channelLabel = item.label || channel.label;
       extractFromPage(html, url, 0, ctx);
+      await drainGoats(ctx, budget);
       gainedTotal += results.size - size0;
     }
   }
@@ -1226,9 +1469,39 @@ async function deepFetch(urls, siteName, region, budget, results, epicEmptyMatch
   return gainedTotal;
 }
 
+async function drainGoats(ctx, budget){
+  if(!ctx.goats || !ctx.goats.size) return;
+  for(const embedUrl of ctx.goats){
+    if(ctx.results.size >= MAX_RESULTS) break;
+    if(budget.remaining() <= PROBE_RESERVE + 4) break;
+    const hit = await goatFetch(embedUrl, budget);
+    if(hit){
+      const m3u8 = await goatUnlock(hit.goat, hit.slot, budget);
+      if(m3u8 && !ctx.results.has(m3u8)){
+        const first = ctx.results.values().next().value;
+        const base = first ? { ...first } : null;
+        if(base){
+          base.url = m3u8;
+          base.referer = hit.slot.origin + '/';
+          ctx.results.set(m3u8, base);
+        }
+      }
+    }
+    if(![...ctx.results.values()].some(e=>e.url === embedUrl)){
+      // keep the embed as a usable entry when the wasm path fails
+      const first = ctx.results.values().next().value;
+      if(first && !ctx.results.has(embedUrl)){
+        const e = { ...first, url: embedUrl, referer: embedUrl };
+        ctx.results.set(embedUrl, e);
+      }
+    }
+  }
+}
+
 async function scrapeEpic(env, budget, results, epicEmptyMatches, deadline){
   const { host, cookie } = await authenticate(budget);
-  const bases = (host ? [host] : []).concat(MIRRORS);
+  const discovered = await discoverMirrors(budget);
+  const bases = (host ? [host] : []).concat(MIRRORS, discovered);
   for(const base of bases){
     if(Date.now() > deadline) break;
     const targets = new Set();
@@ -1278,7 +1551,7 @@ async function scrapeSecondarySites(results, budget, epicEmptyMatches, deadline,
     const match = extractMatch(html, site.url);
     const visited = new Set();
     const ctx = {
-      siteName: site.name, country: site.region || '', results, visited, depth: 0,
+      siteName: site.name, country: site.region || '', results, visited, depth: 0, goats: new Set(),
       genre: '', channelLabel: '',
       meta: { matchTitle: (match.live ? '[LIVE] ' : '') + match.title, entryTitle: '' },
       recurse:(u)=>{
@@ -1291,6 +1564,7 @@ async function scrapeSecondarySites(results, budget, epicEmptyMatches, deadline,
       },
     };
     extractFromPage(html, site.url, 0, ctx);
+    await drainGoats(ctx, budget);
 
     for(const l of [...matchLinks(html, site.url)].slice(0, 3)){
       if(budget.remaining() <= PROBE_RESERVE || Date.now() > deadline) break;
@@ -1302,6 +1576,7 @@ async function scrapeSecondarySites(results, budget, epicEmptyMatches, deadline,
       try{ h2 = await r.text(); }catch{}
       if(h2) extractFromPage(h2, l, 1, ctx);
     }
+    await drainGoats(ctx, budget);
 
     const gained = results.size - size0;
     if(gained > 0){
@@ -1340,10 +1615,10 @@ async function runCycle(env, mode = 'all', force = false){
   const epicEmptyMatches = new Map();
   const contributed = new Set();
 
-  // 1 — index sweep
+  // 1 - index sweep
   const prim = await scrapePrimaries(budget, deadline, cfg.football, cfg.genres);
 
-  // 2 — football fixtures
+  // 2 - football fixtures
   if(cfg.football){
     const targets = prim.matches.slice(0, Number(env.MAX_MATCHES) || 12).map(x=>x.url);
     const gained = await deepFetch(targets, 'Primary', 'int', budget, results, epicEmptyMatches, '', PROBE_RESERVE + CHANNEL_RESERVE + EXTRA_RESERVE, deadline, null);
@@ -1354,7 +1629,7 @@ async function runCycle(env, mode = 'all', force = false){
     }
   }
 
-  // 3 — channels: sport slice then genre slice
+  // 3 - channels: sport slice then genre slice
   let channelStats = null;
   if(cfg.genres.length && prim.channels.length){
     const sportChans = prim.channels.filter(c=>c.genre === 'SPORT');
@@ -1395,7 +1670,7 @@ async function runCycle(env, mode = 'all', force = false){
     channelStats = stats;
   }
 
-  // 4 — secondary rotation
+  // 4 - secondary rotation
   const secondaryStats = await scrapeSecondarySites(results, budget, epicEmptyMatches, deadline, footballOnly);
   if(secondaryStats && secondaryStats.yielded > 0) contributed.add('secondary');
 
@@ -1412,7 +1687,7 @@ async function runCycle(env, mode = 'all', force = false){
       u = p.toString();
       hostPath = p.host + p.pathname;
     }catch{ hostPath = u; }
-    if(!isStreamUrl(u)) continue;
+    if(!isStreamUrl(u) && !parseEmbedSlot(u)) continue;
 
     const mk = matchKey(e.title, e.group);
     const epicMatch = mk ? epicEmptyMatches.get(mk) : null;
@@ -1434,7 +1709,7 @@ async function runCycle(env, mode = 'all', force = false){
 
   if(!norm.length) return { scraped:0, alive:0, ingest:0, body:'nothing to ingest', source, secondaryStats, channelStats };
 
-  // 5 — resolve + probe
+  // 5 - resolve + probe
   const entries = norm.slice(0, Number(env.MAX_ENTRIES) || 40);
   for(const e of entries){
     if(budget.remaining() <= 6 || Date.now() > deadline) break;
@@ -1443,6 +1718,7 @@ async function runCycle(env, mode = 'all', force = false){
 
   const scored = [];
   for(const e of entries){
+    if(!isStreamUrl(e.url)){ scored.push({ e, tier: 1, reason:'embed' }); continue; }
     if(budget.remaining() <= 2 || Date.now() > deadline){ scored.push({ e, tier:2 }); continue; }
     scored.push({ e, ...(await probe(e, budget)) });
   }
@@ -1452,7 +1728,7 @@ async function runCycle(env, mode = 'all', force = false){
   if(!alive.length && scored.length) alive = scored.slice(0,5).map(s=>s.e);
   if(!alive.length) return { scraped:norm.length, alive:0, ingest:0, body:'nothing survived probe', source, secondaryStats, channelStats };
 
-  // 6 — ingest (unchanged contract)
+  // 6 - ingest (unchanged contract)
   try{
     const res = await fetch(env.RENDER_INGEST_URL, {
       method:'POST',
@@ -1498,7 +1774,7 @@ export default {
         return new Response(`error: ${e && e.message}`, { status:500, headers:{ 'Content-Type':'text/plain' } });
       }
     }
-    return new Response('streamhunt-scout v3.2: only cron + /run', { status:404 });
+    return new Response('streamhunt-scout v3.3: only cron + /run', { status:404 });
   },
 };
 
@@ -1510,4 +1786,6 @@ export {
   md5, aesCbcDecrypt, aesEcbDecrypt, pkcs7Unpad, hexDecode, hexToBytes, bytesToHex,
   splitArgs, parseCryptoJSUri, newCycleBudget, matchLinks, matchKey,
   classifyChannel, parseChannelAnchors, GENRE_RULES, GENRE_RANK, MODES,
+  sniffSegmentWrap, hasTsSync, expandDlRoutes, discoverMirrors, encodeGoatBody, parseEmbedSlot,
+  goatFetch, goatUnlock, DL_PLAYER_ROUTES, DL_EXTRA_FAMILIES, PPV_CATEGORY_ANCHORS,
 };

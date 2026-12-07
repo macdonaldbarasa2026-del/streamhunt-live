@@ -14,6 +14,9 @@ redis.log
 node_modules/
 dist/
 tmp/
+.wrangler/
+**/.wrangler/
+supabase/.temp/
 
 # os/editor
 .DS_Store

@@ -17,7 +17,7 @@ set -a
 set +a
 
 for key in SUPABASE_URL SUPABASE_ANON_KEY SUPABASE_WRITE_TOKEN; do
-  if [ -z "${!key:-}" ]; then echo "Missing $key in .env" >&2; exit 1; fi
+  if [ -z "$(printenv "$key" || true)" ]; then echo "Missing $key in .env" >&2; exit 1; fi
 done
 
 echo "[1/2] Setting Wrangler secret + real Supabase URL ..."
