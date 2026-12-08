@@ -2062,23 +2062,32 @@ const state = {
   })()
 };
 
-// Remember recently opened cards across feed rerenders and page reloads.
-const VISITED_CARDS_KEY = 'sh_visited_cards_v1';
-const visitedCards = new Set();
-try {
-  const savedVisitedCards = JSON.parse(localStorage.getItem(VISITED_CARDS_KEY) || '[]');
-  if (Array.isArray(savedVisitedCards)) savedVisitedCards.slice(-160).forEach((key) => visitedCards.add(String(key)));
-} catch (e) { /* card feedback must never block browsing */ }
+// Remember only the most recently opened card across feed rerenders and reloads.
+const LAST_VISITED_CARD_KEY = 'sh_last_visited_card_v1';
+let lastVisitedCard = '';
+try { lastVisitedCard = localStorage.getItem(LAST_VISITED_CARD_KEY) || ''; } catch (e) { /* card feedback must never block browsing */ }
 function visitedCardKey(kind, id) { return id ? `${kind}:${id}` : ''; }
-function hasVisitedCard(kind, id) { return visitedCards.has(visitedCardKey(kind, id)); }
+function hasVisitedCard(kind, id) { return !!visitedCardKey(kind, id) && lastVisitedCard === visitedCardKey(kind, id); }
 function markVisitedCard(kind, id, card) {
   const key = visitedCardKey(kind, id);
   if (!key) return;
-  visitedCards.delete(key);
-  visitedCards.add(key);
-  while (visitedCards.size > 160) visitedCards.delete(visitedCards.values().next().value);
-  try { localStorage.setItem(VISITED_CARDS_KEY, JSON.stringify([...visitedCards])); } catch (e) {}
+  lastVisitedCard = key;
+  try { localStorage.setItem(LAST_VISITED_CARD_KEY, key); } catch (e) {}
+  document.querySelectorAll('.card.is-visited, .match-card.is-visited').forEach((visited) => {
+    visited.classList.remove('is-visited');
+    const badge = visited.querySelector('.visited-badge');
+    if (badge) badge.remove();
+  });
   if (card) card.classList.add('is-visited');
+  if (card && card.classList.contains('card')) {
+    const media = card.querySelector('.card-media');
+    if (media && !media.querySelector('.visited-badge')) {
+      const badge = document.createElement('span');
+      badge.className = 'visited-badge';
+      badge.textContent = 'VISITED';
+      media.appendChild(badge);
+    }
+  }
 }
 
 const el = {
