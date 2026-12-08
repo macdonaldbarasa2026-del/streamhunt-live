@@ -419,6 +419,18 @@ main.view.active { display: block; }
   box-shadow: 0 6px 24px rgba(109,92,255,.34), inset 0 0 0 1px rgba(109,92,255,.28);
 }
 .card:hover::after { opacity: 1; }
+.card.is-visited:not(.is-hot) {
+  border-color: rgba(0,194,255,.95);
+  box-shadow: 0 0 0 1px rgba(0,194,255,.3), 0 0 20px rgba(0,194,255,.42), inset 0 0 0 1px rgba(0,194,255,.22);
+}
+.card.is-visited::after { opacity: .72; background: linear-gradient(135deg, rgba(0,194,255,.24), rgba(109,92,255,.14) 48%, transparent 76%); }
+.visited-badge {
+  position: absolute; z-index: 3; top: 7px; right: 7px;
+  padding: 3px 6px; border-radius: 6px; color: #d9f8ff;
+  background: rgba(0,35,52,.82); border: 1px solid rgba(0,194,255,.7);
+  box-shadow: 0 0 10px rgba(0,194,255,.48);
+  font-size: 8px; font-weight: 900; letter-spacing: .55px;
+}
 .card-media {
   position: relative; width: 100%; aspect-ratio: 16/10;
   background: linear-gradient(160deg, #1d2850 0%, #131c38 100%);
@@ -535,6 +547,11 @@ main.view.active { display: block; }
   box-shadow: 0 6px 24px rgba(109,92,255,.3), inset 0 0 0 1px rgba(109,92,255,.26);
 }
 .match-card:hover::after { opacity: 1; }
+.match-card.is-visited:not(.is-hot) {
+  border-color: rgba(0,194,255,.95);
+  box-shadow: 0 0 0 1px rgba(0,194,255,.3), 0 0 20px rgba(0,194,255,.42), inset 0 0 0 1px rgba(0,194,255,.22);
+}
+.match-card.is-visited::after { opacity: .72; background: linear-gradient(135deg, rgba(0,194,255,.22), rgba(109,92,255,.12) 48%, transparent 76%); }
 .match-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .match-league {
   font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .7px;
@@ -2045,6 +2062,25 @@ const state = {
   })()
 };
 
+// Remember recently opened cards across feed rerenders and page reloads.
+const VISITED_CARDS_KEY = 'sh_visited_cards_v1';
+const visitedCards = new Set();
+try {
+  const savedVisitedCards = JSON.parse(localStorage.getItem(VISITED_CARDS_KEY) || '[]');
+  if (Array.isArray(savedVisitedCards)) savedVisitedCards.slice(-160).forEach((key) => visitedCards.add(String(key)));
+} catch (e) { /* card feedback must never block browsing */ }
+function visitedCardKey(kind, id) { return id ? `${kind}:${id}` : ''; }
+function hasVisitedCard(kind, id) { return visitedCards.has(visitedCardKey(kind, id)); }
+function markVisitedCard(kind, id, card) {
+  const key = visitedCardKey(kind, id);
+  if (!key) return;
+  visitedCards.delete(key);
+  visitedCards.add(key);
+  while (visitedCards.size > 160) visitedCards.delete(visitedCards.values().next().value);
+  try { localStorage.setItem(VISITED_CARDS_KEY, JSON.stringify([...visitedCards])); } catch (e) {}
+  if (card) card.classList.add('is-visited');
+}
+
 const el = {
   video: document.getElementById('mainVideo'),
   spinner: document.getElementById('playerSpinner'),
@@ -2548,9 +2584,11 @@ function cardHtml(item, wide = false) {
   const logo = item.thumbnailUrl
     ? `<img src="${escapeHtml(item.thumbnailUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><img class="fallback-logo" src="/icons/icon-192.png" alt="" aria-hidden="true" loading="lazy" hidden>`
     : fallbackLogo;
-  return `<button class="card${wide ? ' wide' : ''}${stats.isHot ? ' is-hot' : ''}" data-url="${escapeHtml(item.streamManifestUrl || '')}">
+  const visited = hasVisitedCard('channel', item.streamManifestUrl || '');
+  return `<button class="card${wide ? ' wide' : ''}${stats.isHot ? ' is-hot' : ''}${visited ? ' is-visited' : ''}" data-url="${escapeHtml(item.streamManifestUrl || '')}">
     <div class="card-media">
       ${logo}
+      ${visited ? '<span class="visited-badge">VISITED</span>' : ''}
       <span class="badge-live">LIVE</span>
       ${decrypted ? '<span class="badge-decrypt">DECRYPTED</span>' : ''}
       ${stats.isHot ? '<span class="badge-hot">HOT</span>' : ''}
@@ -2615,7 +2653,9 @@ function matchCard(match) {
   const serverRow = servers.length
     ? `<div class="match-servers">${chips}${more}</div>`
     : '<div class="match-servers"><span class="server-chip" style="opacity:.65;background:transparent;border-style:dashed;">No stream yet</span></div>';
-  return `<button class="match-card${stats.isHot ? ' is-hot' : ''}" data-event="${escapeHtml(match.id)}">
+  const visited = hasVisitedCard('match', match.id);
+  return `<button class="match-card${stats.isHot ? ' is-hot' : ''}${visited ? ' is-visited' : ''}" data-event="${escapeHtml(match.id)}">
+    ${visited ? '<span class="visited-badge">VISITED</span>' : ''}
     ${stats.isHot ? '<span class="match-hot-badge">HOT</span>' : ''}
     <div class="match-top">
       <span class="match-league">${escapeHtml(match.league || '')}</span>
@@ -4112,7 +4152,7 @@ document.body.addEventListener('click', (e) => {
   const matchBtn = e.target.closest('[data-event]');
   if (matchBtn) {
     const match = state.matches.find((m) => String(m.id) === String(matchBtn.dataset.event));
-    if (match) { openMatch(match); return; }
+    if (match) { markVisitedCard('match', match.id, matchBtn); openMatch(match); return; }
   }
   const card = e.target.closest('.card:not(.skeleton)');
   if (!card || !card.dataset.url) return;
@@ -4120,7 +4160,7 @@ document.body.addEventListener('click', (e) => {
   const item = byUrl(state.empire.TV) || byUrl(state.empire.SPORTS) || byUrl(state.empire.MUSIC)
     || byUrl(state.empire.MOVIES) || byUrl(state.empire.SERIES) || byUrl(state.empire.KIDS)
     || byUrl(state.empire.NEWS) || byUrl(state.empire.DOCS) || byUrl(state.tvItems);
-  if (item) openPlayer(item);
+  if (item) { markVisitedCard('channel', item.streamManifestUrl, card); openPlayer(item); }
 });
 
 // ---------- INIT ----------
