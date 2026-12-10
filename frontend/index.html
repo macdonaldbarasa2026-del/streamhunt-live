@@ -2061,6 +2061,7 @@ const state = {
   activeViewerOpts: null,
   cycleCount: 0,
   reportedUrls: new Set(),
+  playbackSwitchNoticeShown: false,
   qualityMode: (() => {
     try {
       const saved = localStorage.getItem('sh_quality');
@@ -2512,15 +2513,32 @@ function proxyStreamUrl(url, item) {
   return `/api/v1/proxy?${params.toString()}`;
 }
 
+let activeToast = null;
+let activeToastTimer = null;
+let lastToastMessage = '';
+let lastToastAt = 0;
 function showToast(message, type = 'info') {
   const container = document.getElementById('toastContainer');
+  const now = Date.now();
+  if (message === lastToastMessage && now - lastToastAt < 8000) return;
+  lastToastMessage = message;
+  lastToastAt = now;
+  if (activeToastTimer) clearTimeout(activeToastTimer);
+  container.replaceChildren();
   const toast = document.createElement('div');
   toast.className = 'toast' + (type === 'error' ? ' error' : '');
   toast.textContent = message;
+  activeToast = toast;
   container.appendChild(toast);
-  setTimeout(() => {
+  activeToastTimer = setTimeout(() => {
+    if (activeToast !== toast) return;
     toast.classList.add('hide');
-    setTimeout(() => toast.remove(), 300);
+    setTimeout(() => {
+      if (activeToast !== toast) return;
+      toast.remove();
+      activeToast = null;
+      activeToastTimer = null;
+    }, 300);
   }, 3400);
 }
 
@@ -3289,7 +3307,8 @@ function watchNetworkChanges() {
       const low = levels[levels.length - 1].index;
       state.hls.autoLevelCapping = low;
       try { state.hls.currentLevel = low; } catch {}
-      showToast('Weak connection — dropping quality to keep playback smooth');
+      const status = document.getElementById('playerStatusText');
+      if (status) status.textContent = 'Weak connection — lowering quality to keep playback smooth.';
       renderQualityRow();
       return;
     }
@@ -3401,13 +3420,15 @@ function startStallWatchdog(token) {
     progress.stalls += 1;
     if (state.sourceStats) state.sourceStats.stalls += 1;
     if (progress.stalls === 1) {
-      showToast('High viewer traffic on this stream — rebalancing servers…');
+      const status = document.getElementById('playerStatusText');
+      if (status) status.textContent = 'Stream paused — reconnecting…';
       if (state.hls) { try { state.hls.startLoad(); } catch {} }
       el.video.play().catch(() => {});
       return;
     }
     if (progress.stalls === 2 && qualityDownshift()) {
-      showToast('More users watching — optimizing quality for smoother playback…');
+      const status = document.getElementById('playerStatusText');
+      if (status) status.textContent = 'Adjusting quality to restore smooth playback…';
       return;
     }
     advanceSource(token);
@@ -3493,6 +3514,12 @@ function advanceSource(token) {
   if (token !== state.streamToken) return;
   const nextToken = ++state.streamToken;
   noteSourceSwitch();
+  if (!state.playbackSwitchNoticeShown) {
+    showToast('Stream is slow — switching you to a less congested server…');
+    state.playbackSwitchNoticeShown = true;
+  }
+  const status = document.getElementById('playerStatusText');
+  if (status) status.textContent = 'Switching to another available server…';
   clearStreamTimer();
   stopStallWatchdog();
   if (state.sourceStats) state.sourceStats.switches += 1;
@@ -3502,7 +3529,6 @@ function advanceSource(token) {
   el.video.load();
   state.sourceIndex += 1;
   if (state.sourceIndex < state.sourceAttempts.length) {
-    showToast(`Trying another route for ${state.queue[state.queueIndex]?.title || 'this provider'}…`);
     tryPlaybackSource(nextToken);
   } else {
     const failed = state.queue[state.queueIndex];
@@ -3728,21 +3754,22 @@ async function handleStreamFailure() {
     while (state.queueIndex + 1 < state.queue.length && recentlyDeadStandby(state.queue[state.queueIndex])) {
       state.queueIndex += 1;
     }
-    showToast(`Trying provider ${state.queueIndex + 1} of ${state.queue.length}…`);
+    const status = document.getElementById('playerStatusText');
+    if (status) status.textContent = 'Trying another available match stream…';
     playQueueItem();
     return;
   }
   if (state.cycleCount < POWER_CYCLE_MAX) {
     state.cycleCount += 1;
     el.spinner.style.display = 'grid';
-    showToast(`Refreshing match sources (attempt ${state.cycleCount} of ${POWER_CYCLE_MAX})…`);
+    const status = document.getElementById('playerStatusText');
+    if (status) status.textContent = 'Refreshing match streams…';
     const rebuilt = await rebuildQueue();
     if (rebuilt) { playQueueItem(); return; }
   }
   el.spinner.style.display = 'none';
   const errEl = document.getElementById('playerError');
   if (errEl) errEl.hidden = false;
-  showToast('No listed match provider could start. Tap retry to check for updated sources.', 'error');
 }
 
 // ---------- COUNTDOWN & PLAYBACK ----------
@@ -3828,6 +3855,7 @@ function stopViewerTicker() {
 
 function openPlayer(item) {
   if (!item || !item.streamManifestUrl) { showToast('No playable stream found.', 'error'); return; }
+  state.playbackSwitchNoticeShown = false;
   state.queue = [
     { ...item, title: 'Server 1', preferredQuality: 'low' },
     { ...item, title: 'Server 2', preferredQuality: 'auto' }
@@ -3868,9 +3896,10 @@ function openMatch(match) {
   const streams = streamsFromMatch(match);
 
   if (!streams.length) {
-    showToast('No verified provider is listed for this match yet.', 'error');
+    showToast('No stream is available for this match yet.', 'error');
     return;
   }
+  state.playbackSwitchNoticeShown = false;
   state.queue = streams;
   state.queueIndex = 0;
   state.cycleCount = 0;
@@ -3944,7 +3973,8 @@ function armRetrySlowTimer(token) {
   RETRY.slowTimer = setTimeout(() => {
     if (token !== state.streamToken) return;
     glowRetry(true, true);
-    showToast('This provider is taking too long — trying the next match source…');
+    const status = document.getElementById('playerStatusText');
+    if (status) status.textContent = 'This stream is slow — switching to another match source…';
     advanceProvider(token);
   }, 8000);
 }
@@ -3962,7 +3992,6 @@ function clearRetryGlow() {
 // ---------- EVENTS ----------
 document.getElementById('closeModal').addEventListener('click', closeModal);
 document.getElementById('forceRetry').addEventListener('click', () => {
-  showToast('Forcing a fresh retry…');
   clearRetryGlow();
   state.cycleCount = 0;
   playQueueItem();
