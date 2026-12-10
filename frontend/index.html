@@ -2048,11 +2048,13 @@ const state = {
   searchOpen: false,
   empire: { TV: [], SPORTS: [], MUSIC: [], MOVIES: [], SERIES: [], KIDS: [], NEWS: [], DOCS: [] },
   matches: [],
-  allowUnverifiedMatches: (() => {
+  unverifiedMatchOverrides: (() => {
     try {
-      const saved = JSON.parse(localStorage.getItem('sh_unverified_matches_v1') || '[]');
-      return Array.isArray(saved) ? saved.map(String).slice(-500) : [];
-    } catch { return []; }
+      const saved = JSON.parse(localStorage.getItem('sh_unverified_match_overrides_v1') || 'null');
+      if (saved && !Array.isArray(saved) && typeof saved === 'object') return saved;
+      const legacy = JSON.parse(localStorage.getItem('sh_unverified_matches_v1') || '[]');
+      return Array.isArray(legacy) ? Object.fromEntries(legacy.map((id) => [String(id), true])) : {};
+    } catch { return {}; }
   })(),
   feedStatus: { catalog: 'loading', sports: 'loading' },
   matchState: 'active',
@@ -2084,6 +2086,15 @@ const state = {
     } catch { return 'auto'; }
   })()
 };
+
+function includesUnverifiedForMatch(match) {
+  const id = String(match && match.id || '');
+  if (Object.prototype.hasOwnProperty.call(state.unverifiedMatchOverrides, id)) {
+    return state.unverifiedMatchOverrides[id] === true;
+  }
+  const streams = (match && match.streams || []).filter((stream) => stream && (stream.streamManifestUrl || stream.url));
+  return match && match.state === 'in' && streams.length > 0 && streams.every((stream) => stream.verified === false);
+}
 
 // Remember only the most recently opened card across feed rerenders and reloads.
 const LAST_VISITED_CARD_KEY = 'sh_last_visited_card_v1';
@@ -2679,7 +2690,7 @@ function matchCard(match) {
   const label = live ? 'LIVE' : match.state === 'post' ? 'FT' : 'UPCOMING';
   const allStreams = (match.streams || []).filter((s) => s && (s.streamManifestUrl || s.url));
   const unverifiedCount = allStreams.filter((s) => s.verified === false).length;
-  const allowUnverified = state.allowUnverifiedMatches.includes(String(match.id));
+  const allowUnverified = includesUnverifiedForMatch(match);
   const streams = allStreams.filter((s) => s.verified !== false || allowUnverified);
   const servers = [];
   const seenServers = new Set();
@@ -2700,7 +2711,7 @@ function matchCard(match) {
     ? `<div class="match-servers">${chips}${more}</div>`
     : '<div class="match-servers"><span class="server-chip" style="opacity:.65;background:transparent;border-style:dashed;">No stream yet</span></div>';
   const unverifiedToggle = unverifiedCount
-    ? `<span class="match-unverified-toggle" role="button" tabindex="0" data-match-unverified="${escapeHtml(match.id)}" aria-pressed="${allowUnverified}" aria-label="${allowUnverified ? 'Hide' : 'Show'} unverified streams for this match" title="${allowUnverified ? 'Hide' : 'Show'} unverified streams">${allowUnverified ? 'Unverified on' : `Unverified ${unverifiedCount}`}</span>`
+    ? `<span class="match-unverified-toggle" role="button" tabindex="0" data-match-unverified="${escapeHtml(match.id)}" aria-pressed="${allowUnverified}" aria-label="${allowUnverified ? 'Hide' : 'Show'} unverified streams for this match" title="${allowUnverified ? 'Hide' : 'Show'} unverified streams">${allowUnverified ? 'Unverified on' : `Show unverified (${unverifiedCount})`}</span>`
     : '';
   const visited = hasVisitedCard('match', match.id);
   return `<button class="match-card${stats.isHot ? ' is-hot' : ''}${visited ? ' is-visited' : ''}" data-event="${escapeHtml(match.id)}">
@@ -3839,7 +3850,7 @@ function openPlayer(item) {
 }
 
 function streamsFromMatch(match) {
-  const allowUnverified = state.allowUnverifiedMatches.includes(String(match.id));
+  const allowUnverified = includesUnverifiedForMatch(match);
   return (match.streams || [])
     .filter((stream) => stream && (stream.verified !== false || allowUnverified) && (stream.streamManifestUrl || stream.url))
     .map((stream, index) => {
@@ -4159,10 +4170,10 @@ document.body.addEventListener('click', (e) => {
     e.stopPropagation();
     const id = String(unverifiedToggle.dataset.matchUnverified || '');
     if (!id) return;
-    const allowed = new Set(state.allowUnverifiedMatches.map(String));
-    if (allowed.has(id)) allowed.delete(id); else allowed.add(id);
-    state.allowUnverifiedMatches = [...allowed].slice(-500);
-    try { localStorage.setItem('sh_unverified_matches_v1', JSON.stringify(state.allowUnverifiedMatches)); } catch {}
+    const match = state.matches.find((item) => String(item.id) === id);
+    if (!match) return;
+    state.unverifiedMatchOverrides = { ...state.unverifiedMatchOverrides, [id]: !includesUnverifiedForMatch(match) };
+    try { localStorage.setItem('sh_unverified_match_overrides_v1', JSON.stringify(state.unverifiedMatchOverrides)); } catch {}
     renderAll();
     return;
   }
