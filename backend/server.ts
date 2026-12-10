@@ -1483,7 +1483,11 @@ function collectMissingLiveMatches(events: SportsEvent[]): MissingLiveMatch[] {
  const out: MissingLiveMatch[] = [];
  for (const event of events) {
   if (!event || event.state !== 'in') continue;
-  if (Array.isArray(event.streams) && event.streams.length > 0) continue;
+  // A card with only unverified links still needs another scout pass, but keep
+  // those links attached so the frontend can expose them per match.
+  if (Array.isArray(event.streams) && event.streams.some((stream) =>
+   stream && stream.verified !== false && Boolean(stream.streamManifestUrl || (stream as any).url)
+  )) continue;
   out.push({
    id: event.id,
    name: event.name,
@@ -1517,29 +1521,34 @@ async function notifyScoutMissingLive(events: SportsEvent[], source: string): Pr
 
  const now = Date.now();
  if (now - lastMissingLiveNotifyAt < MISSING_LIVE_SCOUT_COOLDOWN_MS) return missing;
- const scoutUrl = String(process.env.SCOUT_URL || 'https://streamhunt-scout.curlwet.workers.dev/run').trim();
  const secret = String(process.env.SCOUT_SECRET || process.env.WORKER_SECRET || '').trim();
- if (!scoutUrl || !secret) return missing;
+ const scoutUrls = [...new Set([
+  String(process.env.SCOUT_URL || 'https://streamhunt-scout.curlwet.workers.dev/run').trim(),
+  String(process.env.FOOTBALL_SCOUT_URL || 'https://streamhunt-football.simiyumacdonald1.workers.dev/run').trim(),
+ ].filter(Boolean))];
+ if (!scoutUrls.length || !secret) return missing;
 
  lastMissingLiveNotifyAt = now;
- console.log(`[SCOUT] ${missing.length} live match(es) have no stream (${source}) — notifying scraper`);
- void fetch(scoutUrl, {
-  method: 'POST',
-  headers: {
-   'x-worker-secret': secret,
-   'content-type': 'application/json',
-   'user-agent': 'streamhunt-backend-missing-live/1.0',
-  },
-  body: JSON.stringify({
-   reason: 'missing_live',
-   source,
-   count: missing.length,
-   missing,
-  }),
-  signal: AbortSignal.timeout(15_000),
- }).catch((err) => {
-  console.warn(`[SCOUT] Missing-live notify failed: ${err}`);
- });
+ console.log(`[SCOUT] ${missing.length} live match(es) have no verified stream (${source}) — notifying ${scoutUrls.length} scraper(s)`);
+ for (const scoutUrl of scoutUrls) {
+  void fetch(scoutUrl, {
+   method: 'POST',
+   headers: {
+    'x-worker-secret': secret,
+    'content-type': 'application/json',
+    'user-agent': 'streamhunt-backend-missing-live/1.0',
+   },
+   body: JSON.stringify({
+    reason: 'missing_live',
+    source,
+    count: missing.length,
+    missing,
+   }),
+   signal: AbortSignal.timeout(15_000),
+  }).catch((err) => {
+   console.warn(`[SCOUT] Missing-live notify failed: ${err}`);
+  });
+ }
  return missing;
 }
 

@@ -611,6 +611,16 @@ main.view.active { display: block; }
   -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
 }
 .match-servers { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.match-unverified-toggle {
+  display: inline-flex; align-items: center; min-height: 22px; padding: 2px 7px;
+  border-radius: 20px; border: 1px solid rgba(255,190,70,.42);
+  background: rgba(255,190,70,.08); color: #ffd27a;
+  font-size: 8px; font-weight: 800; letter-spacing: .25px; cursor: pointer;
+}
+.match-unverified-toggle[aria-pressed="true"] {
+  border-color: rgba(255,190,70,.72); background: rgba(255,190,70,.18); color: #ffe2a8;
+}
+.match-unverified-toggle:focus-visible { outline: 2px solid #ffd27a; outline-offset: 2px; }
 .server-chip {
   font-size: 9px; font-weight: 800; letter-spacing: .3px;
   padding: 3px 8px; border-radius: 20px;
@@ -2038,6 +2048,12 @@ const state = {
   searchOpen: false,
   empire: { TV: [], SPORTS: [], MUSIC: [], MOVIES: [], SERIES: [], KIDS: [], NEWS: [], DOCS: [] },
   matches: [],
+  allowUnverifiedMatches: (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('sh_unverified_matches_v1') || '[]');
+      return Array.isArray(saved) ? saved.map(String).slice(-500) : [];
+    } catch { return []; }
+  })(),
   feedStatus: { catalog: 'loading', sports: 'loading' },
   matchState: 'active',
   tvCategory: 'TV',
@@ -2661,7 +2677,10 @@ function matchCard(match) {
   const stateClass = live ? 'live' : match.state === 'post' ? 'finished' : '';
   const kickoff = kickoffLabel(match);
   const label = live ? 'LIVE' : match.state === 'post' ? 'FT' : 'UPCOMING';
-  const streams = (match.streams || []).filter((s) => s && s.verified !== false && (s.streamManifestUrl || s.url));
+  const allStreams = (match.streams || []).filter((s) => s && (s.streamManifestUrl || s.url));
+  const unverifiedCount = allStreams.filter((s) => s.verified === false).length;
+  const allowUnverified = state.allowUnverifiedMatches.includes(String(match.id));
+  const streams = allStreams.filter((s) => s.verified !== false || allowUnverified);
   const servers = [];
   const seenServers = new Set();
   for (const s of streams) {
@@ -2680,6 +2699,9 @@ function matchCard(match) {
   const serverRow = servers.length
     ? `<div class="match-servers">${chips}${more}</div>`
     : '<div class="match-servers"><span class="server-chip" style="opacity:.65;background:transparent;border-style:dashed;">No stream yet</span></div>';
+  const unverifiedToggle = unverifiedCount
+    ? `<span class="match-unverified-toggle" role="button" tabindex="0" data-match-unverified="${escapeHtml(match.id)}" aria-pressed="${allowUnverified}" aria-label="${allowUnverified ? 'Hide' : 'Show'} unverified streams for this match" title="${allowUnverified ? 'Hide' : 'Show'} unverified streams">${allowUnverified ? 'Unverified on' : `Unverified ${unverifiedCount}`}</span>`
+    : '';
   const visited = hasVisitedCard('match', match.id);
   return `<button class="match-card${stats.isHot ? ' is-hot' : ''}${visited ? ' is-visited' : ''}" data-event="${escapeHtml(match.id)}">
     ${visited ? '<span class="visited-badge">VISITED</span>' : ''}
@@ -2701,6 +2723,7 @@ function matchCard(match) {
     ${kickoff ? `<div class="match-kickoff">${escapeHtml(kickoff)}</div>` : ''}
     <div class="match-footer">
       ${serverRow}
+      ${unverifiedToggle}
       ${viewerPillHtml(stats)}
     </div>
   </button>`;
@@ -3816,8 +3839,9 @@ function openPlayer(item) {
 }
 
 function streamsFromMatch(match) {
+  const allowUnverified = state.allowUnverifiedMatches.includes(String(match.id));
   return (match.streams || [])
-    .filter((stream) => stream && stream.verified !== false && (stream.streamManifestUrl || stream.url))
+    .filter((stream) => stream && (stream.verified !== false || allowUnverified) && (stream.streamManifestUrl || stream.url))
     .map((stream, index) => {
       const server = serverLabel(stream);
       return {
@@ -4104,6 +4128,13 @@ async function shareMatch(match) {
 // Global keyboard activation for .match-share
 document.body.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' && e.key !== ' ') return;
+  const unverifiedToggle = e.target.closest('.match-unverified-toggle');
+  if (unverifiedToggle) {
+    e.preventDefault();
+    e.stopPropagation();
+    unverifiedToggle.click();
+    return;
+  }
   const shareChip = e.target.closest('.match-share');
   if (!shareChip) return;
   e.preventDefault();
@@ -4120,6 +4151,19 @@ document.body.addEventListener('click', (e) => {
   const feature = e.target.closest('[data-feature-view]');
   if (feature) {
     setView(feature.dataset.featureView);
+    return;
+  }
+  const unverifiedToggle = e.target.closest('.match-unverified-toggle');
+  if (unverifiedToggle) {
+    e.preventDefault();
+    e.stopPropagation();
+    const id = String(unverifiedToggle.dataset.matchUnverified || '');
+    if (!id) return;
+    const allowed = new Set(state.allowUnverifiedMatches.map(String));
+    if (allowed.has(id)) allowed.delete(id); else allowed.add(id);
+    state.allowUnverifiedMatches = [...allowed].slice(-500);
+    try { localStorage.setItem('sh_unverified_matches_v1', JSON.stringify(state.allowUnverifiedMatches)); } catch {}
+    renderAll();
     return;
   }
   const shareChip = e.target.closest('.match-share');

@@ -8,7 +8,7 @@
 //     (streamhunt-edge worker, KV-warmed every 15 min), then to the last cached copy
 //     of any age. Users keep seeing their links even mid-outage.
 //   - everything else under /api/ (proxy, probe, telemetry): network-only — live data.
-const VERSION = 'v10';
+const VERSION = 'v11';
 const STATIC_CACHE = `sh-static-${VERSION}`;
 const SHELL_CACHE = `sh-shell-${VERSION}`;
 const API_CACHE = `sh-api-${VERSION}`;

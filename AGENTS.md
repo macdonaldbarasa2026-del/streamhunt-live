@@ -7,6 +7,11 @@ Read this file before every deployment session. These decisions are final unless
 - **Runtime**: Node.js 22+ (CommonJS build via `tsc`, output in `dist/`).
 - **Dev environment**: Termux on Android. Working dir: `~/typescript-project`.
 
+## Football scraper integration requirements
+- Both match-scraper Workers must publish match/event records as well as their discovered stream links into the shared Render-backed data path, so the frontend can show each match with its associated links.
+- The frontend must support a per-match override to include unverified streams without changing their verification status.
+- When asked not to inspect scraper source, make integration changes only at the relevant worker entry point/config and backend/frontend boundaries.
+
 ## Locked provider decisions
 - **Hosting**: SERV00 (serv00.com, FreeBSD shared host, no card, always-on daemons).
 - **Database/Cache**: UPSTASH Redis — existing database `typescript-db` (ID `8ee45ec4-04c5-4c66-af58-558929426747`, endpoint `epic-lamprey-199285.upstash.io`, TLS on port 6379, Free plan, ap-southeast-1).
