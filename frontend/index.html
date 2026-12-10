@@ -2381,21 +2381,52 @@ if (pipBtn) {
 // stalled for 8 seconds, move to the next provider attached to this exact match.
 (() => {
   let bufferTimer = null;
+  let recoveryToken = -1;
+  let recoveryStage = 0;
   const status = document.getElementById('playerStatusText');
   const spinner = document.getElementById('playerSpinner');
   const clearBuf = () => { if (bufferTimer) { clearTimeout(bufferTimer); bufferTimer = null; } };
-  const hideLoading = () => { clearBuf(); if (spinner) spinner.style.display = 'none'; };
+  const hideLoading = () => {
+    clearBuf();
+    recoveryToken = state.streamToken;
+    recoveryStage = 0;
+    if (spinner) spinner.style.display = 'none';
+  };
+  const retryBuffer = (token) => {
+    bufferTimer = setTimeout(() => {
+      bufferTimer = null;
+      if (token !== state.streamToken || !el.modal.classList.contains('active') || el.video.paused) return;
+      recoveryStage += 1;
+      if (recoveryStage === 1) {
+        if (status) status.textContent = 'Buffering is slow — reconnecting to this stream…';
+        if (state.hls) { try { state.hls.startLoad(); } catch {} }
+        else { try { el.video.load(); } catch {} }
+        el.video.play().catch(() => {});
+        retryBuffer(token);
+        return;
+      }
+      if (recoveryStage === 2) {
+        if (status) status.textContent = 'Still buffering — lowering quality to restore playback…';
+        qualityDownshift();
+        if (state.hls) { try { state.hls.startLoad(); } catch {} }
+        el.video.play().catch(() => {});
+        retryBuffer(token);
+        return;
+      }
+      if (status) status.textContent = 'This source is not responding — trying another stream…';
+      advanceProvider(token);
+    }, 12000);
+  };
   el.video.addEventListener('waiting', () => {
     if (!el.modal.classList.contains('active') || el.video.paused) return;
     clearBuf();
+    if (recoveryToken !== state.streamToken) {
+      recoveryToken = state.streamToken;
+      recoveryStage = 0;
+    }
     if (spinner) spinner.style.display = 'grid';
     if (status) status.textContent = 'Buffering…';
-    const token = state.streamToken;
-    bufferTimer = setTimeout(() => {
-      if (token !== state.streamToken || !el.modal.classList.contains('active') || el.video.paused) return;
-      if (status) status.textContent = 'Still buffering — trying the next provider…';
-      advanceProvider(token);
-    }, 8000);
+    retryBuffer(state.streamToken);
   });
   el.video.addEventListener('playing', hideLoading);
   el.video.addEventListener('loadeddata', hideLoading);
