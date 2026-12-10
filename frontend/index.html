@@ -578,6 +578,10 @@ main.view.active { display: block; }
   border-color: rgba(255,255,255,.14);
 }
 .match-teams { display: flex; align-items: center; gap: 8px; margin: 2px 0 6px; }
+.match-kickoff {
+  margin: 1px 0 8px; color: var(--accent-2); font-size: 11px; font-weight: 750;
+  letter-spacing: .15px; text-align: center;
+}
 .match-team { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; }
 .match-team.away { flex-direction: row-reverse; }
 .match-vs {
@@ -833,13 +837,16 @@ body.tv-mode .player-wrap { aspect-ratio: auto; max-height: none; height: 100vh;
 body.tv-mode .player-wrap video { width: 100%; height: 100%; }
 body.tv-mode .fs-ad { display: flex; justify-content: center; }
 .spinner {
-  position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
+  position: absolute; inset: 0; z-index: 4; display: grid; align-content: center;
+  justify-items: center; gap: 14px; pointer-events: none; text-align: center;
+  padding: 20px; background: rgba(4,6,12,.48); color: #fff;
 }
 .spinner::after {
-  content: ''; width: 42px; height: 42px; border-radius: 50%;
-  border: 3px solid rgba(255,255,255,.15); border-top-color: var(--accent-2);
+  content: ''; width: 38px; height: 38px; border-radius: 50%;
+  border: 3px solid rgba(255,255,255,.18); border-top-color: var(--accent-2);
   animation: spin .8s linear infinite;
 }
+#playerStatusText { font-size: 13px; font-weight: 750; text-shadow: 0 1px 5px #000; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- COUNTDOWN (pre-play) ---------- */
@@ -1795,10 +1802,10 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible {
       <button class="wide-btn" id="wideBtn" aria-label="Widescreen (video + ads)">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
       </button>
-      <div class="spinner" id="playerSpinner"></div>
+      <div class="spinner" id="playerSpinner" role="status" aria-live="polite"><span id="playerStatusText">Connecting to stream…</span></div>
       <div class="player-error" id="playerError" hidden>
-        <b>High traffic — servers rebalancing</b>
-        <p>More users are watching right now, so our servers are refactoring connections. Tap retry or pick another server below.</p>
+        <b>No playable source found</b>
+        <p>Available providers could not start this match. You can retry or choose another listed source.</p>
         <button class="player-error-btn" id="playerErrorRetry" type="button">⟳ Retry stream</button>
       </div>
       <div class="countdown" id="countdownOverlay" aria-hidden="true">
@@ -2370,22 +2377,28 @@ if (pipBtn) {
   }
 }
 
-// Buffering notice: when the stream pauses to buffer for >2.5s, explain that
-// high viewer traffic is causing servers to rebalance connections (throttled).
+// Keep the viewer informed during startup and buffering. If playback remains
+// stalled for 8 seconds, move to the next provider attached to this exact match.
 (() => {
   let bufferTimer = null;
-  let lastNotice = 0;
+  const status = document.getElementById('playerStatusText');
+  const spinner = document.getElementById('playerSpinner');
   const clearBuf = () => { if (bufferTimer) { clearTimeout(bufferTimer); bufferTimer = null; } };
+  const hideLoading = () => { clearBuf(); if (spinner) spinner.style.display = 'none'; };
   el.video.addEventListener('waiting', () => {
+    if (!el.modal.classList.contains('active') || el.video.paused) return;
     clearBuf();
+    if (spinner) spinner.style.display = 'grid';
+    if (status) status.textContent = 'Buffering…';
+    const token = state.streamToken;
     bufferTimer = setTimeout(() => {
-      if (!el.modal.classList.contains('active') || el.video.paused) return;
-      if (Date.now() - lastNotice < 25000) return;
-      lastNotice = Date.now();
-      showToast('More people on server — redirecting to a faster server…');
-    }, 2500);
+      if (token !== state.streamToken || !el.modal.classList.contains('active') || el.video.paused) return;
+      if (status) status.textContent = 'Still buffering — trying the next provider…';
+      advanceProvider(token);
+    }, 8000);
   });
-  el.video.addEventListener('playing', clearBuf);
+  el.video.addEventListener('playing', hideLoading);
+  el.video.addEventListener('loadeddata', hideLoading);
   el.video.addEventListener('pause', clearBuf);
   el.video.addEventListener('ended', clearBuf);
 })();
@@ -2624,7 +2637,12 @@ function serverLabel(stream) {
 function kickoffLabel(match) {
   if (!match || match.state !== 'pre' || !match.startTime) return '';
   const d = new Date(match.startTime);
-  return isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (isNaN(d.getTime())) return '';
+  // Intl uses the viewer's browser locale and time zone, so the fixture is
+  // shown in the same local day/date/time the viewer will experience it.
+  return new Intl.DateTimeFormat(undefined, {
+    weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'
+  }).format(d);
 }
 
 function groupByLeague(matches) {
@@ -2642,8 +2660,8 @@ function matchCard(match) {
   const live = match.state === 'in';
   const stateClass = live ? 'live' : match.state === 'post' ? 'finished' : '';
   const kickoff = kickoffLabel(match);
-  const label = live ? 'LIVE' : match.state === 'post' ? 'FT' : `UPCOMING${kickoff ? ` · ${kickoff}` : ''}`;
-  const streams = (match.streams || []).filter((s) => s && (s.streamManifestUrl || s.url));
+  const label = live ? 'LIVE' : match.state === 'post' ? 'FT' : 'UPCOMING';
+  const streams = (match.streams || []).filter((s) => s && s.verified !== false && (s.streamManifestUrl || s.url));
   const servers = [];
   const seenServers = new Set();
   for (const s of streams) {
@@ -2680,6 +2698,7 @@ function matchCard(match) {
       <span class="match-vs">VS</span>
       <div class="match-team away">${teamBits(match.awayTeam, match.state)}</div>
     </div>
+    ${kickoff ? `<div class="match-kickoff">${escapeHtml(kickoff)}</div>` : ''}
     <div class="match-footer">
       ${serverRow}
       ${viewerPillHtml(stats)}
@@ -3452,13 +3471,21 @@ function advanceSource(token) {
   el.video.load();
   state.sourceIndex += 1;
   if (state.sourceIndex < state.sourceAttempts.length) {
-    showToast('More people on server — redirecting to another server…');
+    showToast(`Trying another route for ${state.queue[state.queueIndex]?.title || 'this provider'}…`);
     tryPlaybackSource(nextToken);
   } else {
     const failed = state.queue[state.queueIndex];
     if (failed) reportFailedSource(failed, state.sourceStats);
     handleStreamFailure();
   }
+}
+
+// Skip remaining transport routes when buffering; the next queue entry is
+// another provider already attached to the selected match.
+function advanceProvider(token) {
+  if (token !== state.streamToken) return;
+  state.sourceIndex = state.sourceAttempts.length;
+  advanceSource(token);
 }
 
 function tryPlaybackSource(token) {
@@ -3472,6 +3499,10 @@ function tryPlaybackSource(token) {
   clearStreamTimer();
   state.streamTimer = setTimeout(fail, 18000);
   el.spinner.style.display = 'grid';
+  const sourceName = item.title || `Provider ${state.queueIndex + 1}`;
+  const attemptLabel = state.sourceAttempts.length > 1 ? ` · route ${state.sourceIndex + 1}/${state.sourceAttempts.length}` : '';
+  const statusText = document.getElementById('playerStatusText');
+  if (statusText) statusText.textContent = `Connecting to ${sourceName}${attemptLabel}…`;
   armRetrySlowTimer(token);
 
   if (attempt.hls && window.Hls && Hls.isSupported()) {
@@ -3525,7 +3556,8 @@ function tryPlaybackSource(token) {
       renderQualityRow();
       clearStreamTimer();
       clearRetryGlow();
-      el.spinner.style.display = 'none';
+      const statusText = document.getElementById('playerStatusText');
+      if (statusText) statusText.textContent = 'Stream found — starting playback…';
       el.video.play().catch(() => {});
       state.cycleCount = 0;
       startStallWatchdog(token);
@@ -3584,7 +3616,8 @@ function tryPlaybackSource(token) {
       if (token !== state.streamToken) return;
       clearStreamTimer();
       clearRetryGlow();
-      el.spinner.style.display = 'none';
+      const statusText = document.getElementById('playerStatusText');
+      if (statusText) statusText.textContent = 'Stream found — starting playback…';
       el.video.play().catch(() => {});
       state.cycleCount = 0;
       startStallWatchdog(token);
@@ -3664,21 +3697,21 @@ async function handleStreamFailure() {
     while (state.queueIndex + 1 < state.queue.length && recentlyDeadStandby(state.queue[state.queueIndex])) {
       state.queueIndex += 1;
     }
-    showToast(`Peak traffic on this server — switching to backup ${state.queueIndex + 1} of ${state.queue.length}…`);
+    showToast(`Trying provider ${state.queueIndex + 1} of ${state.queue.length}…`);
     playQueueItem();
     return;
   }
   if (state.cycleCount < POWER_CYCLE_MAX) {
     state.cycleCount += 1;
     el.spinner.style.display = 'grid';
-    showToast(`High viewer load — refactoring servers (round ${state.cycleCount} of ${POWER_CYCLE_MAX})…`);
+    showToast(`Refreshing match sources (attempt ${state.cycleCount} of ${POWER_CYCLE_MAX})…`);
     const rebuilt = await rebuildQueue();
     if (rebuilt) { playQueueItem(); return; }
   }
   el.spinner.style.display = 'none';
   const errEl = document.getElementById('playerError');
   if (errEl) errEl.hidden = false;
-  showToast('Heavy viewer traffic right now. Tap ⟳ to connect to a fresh server.', 'error');
+  showToast('No listed match provider could start. Tap retry to check for updated sources.', 'error');
 }
 
 // ---------- COUNTDOWN & PLAYBACK ----------
@@ -3784,17 +3817,14 @@ function openPlayer(item) {
 
 function streamsFromMatch(match) {
   return (match.streams || [])
-    .filter((stream) => stream && (stream.streamManifestUrl || stream.url))
+    .filter((stream) => stream && stream.verified !== false && (stream.streamManifestUrl || stream.url))
     .map((stream, index) => {
       const server = serverLabel(stream);
-      // Honest labeling: a feed that is not verified against the card's fixture
-      // (e.g. a TNT/Sky network variant) may be airing a different match — say so.
-      const hint = stream.verified === false ? ' may show another match — switch servers below if it does' : '';
       return {
         id: `${match.id}-${index}`,
         category: 'SPORTS',
         title: server,
-        description: stream.title && stream.title !== server ? `${stream.title}${hint}` : hint,
+        description: stream.title && stream.title !== server ? stream.title : '',
         verified: stream.verified !== false,
         streamManifestUrl: stream.streamManifestUrl || stream.url || '',
         referer: stream.referer || '',
@@ -3804,50 +3834,15 @@ function streamsFromMatch(match) {
 }
 
 function openMatch(match) {
-  let streams = streamsFromMatch(match);
-  if (!streams.length) {
-    // Dynamic search fallback: check state.empire.SPORTS for streams naming the
-    // EXACT fixture on this card. Requiring both teams (or team + competition)
-    // stops one-team hits from attaching a different match of the same club.
-    const home = ((match.homeTeam && match.homeTeam.name) || '').toLowerCase().trim();
-    const away = ((match.awayTeam && match.awayTeam.name) || '').toLowerCase().trim();
-    const league = (match.league || '').toLowerCase().trim();
-    const junk = /women|ladies|u1[6-9]|u2[0-3]|reserves|academy|highlights|replay/i;
-    const eventJunk = junk.test(`${home} ${away} ${league}`);
-    const pool = state.empire.SPORTS || [];
-    const matchedItems = pool.filter((item) => {
-      const combined = `${item.title || ''} ${item.description || ''}`.toLowerCase();
-      if (!eventJunk && junk.test(combined)) return false;
-      const homeHit = home && home.length > 3 && combined.includes(home);
-      const awayHit = away && away.length > 3 && combined.includes(away);
-      const leagueHit = league && league.length > 4 && combined.includes(league);
-      return (homeHit && awayHit) || (homeHit && leagueHit) || (awayHit && leagueHit);
-    });
-
-    if (matchedItems.length) {
-      streams = matchedItems.map((item, index) => ({
-        id: `${match.id}-discovered-${index}`,
-        category: 'SPORTS',
-        title: serverLabel(item) || 'Discovered Feed',
-        description: `${item.title || (match.league || '')} may show another match — switch servers below if it does`,
-        streamManifestUrl: item.streamManifestUrl || item.url || '',
-        referer: item.referer || '',
-        userAgent: item.userAgent || ''
-      }));
-    }
-  }
+  const streams = streamsFromMatch(match);
 
   if (!streams.length) {
-    showToast('No stream link available for this match yet. Tap Rescan or check All Sports Sources below.', 'error');
+    showToast('No verified provider is listed for this match yet.', 'error');
     return;
   }
   state.queue = streams;
   state.queueIndex = 0;
   state.cycleCount = 0;
-  RETRY.autoCount = 0;
-  if (streams.some((s) => /may show another match/i.test(s.description || ''))) {
-    showToast('Network feeds can air a different match — check the stream, then switch servers below.', 'info');
-  }
   const kickoff = kickoffLabel(match) || (match.status || '');
   state.queueMeta = {
     name: `${(match.homeTeam && match.homeTeam.name) || 'TBD'} vs ${(match.awayTeam && match.awayTeam.name) || 'TBD'}`,
@@ -3897,13 +3892,9 @@ function closeModal() {
   lastFocusedElement = null;
 }
 
-// ---------- AUTO-RETRY WATCHDOG (force-retry button) ----------
-// The force-retry button doubles as the stream's self-heal trigger:
-//   • glows blue while the stream struggles (slow load / servers switching)
-//   • auto-taps itself so playback gets the same manual refresh for free
-// Auto-presses are bounded (20s cooldown + 4 per watch) so a truly dead feed
-// degrades to glow-only while the normal queue failover keeps running.
-const RETRY = { slowTimer: null, lastAuto: 0, autoCount: 0, switches: [] };
+// ---------- RETRY STATUS ----------
+// The retry button glows while the player is moving through alternate sources.
+const RETRY = { slowTimer: null };
 
 function glowRetry(on, spinning = false) {
   const btn = document.getElementById('forceRetry');
@@ -3916,43 +3907,24 @@ function stopRetrySlowTimer() {
   if (RETRY.slowTimer) { clearTimeout(RETRY.slowTimer); RETRY.slowTimer = null; }
 }
 
-// 8s into a load with no video metadata yet = struggling: glow + auto press.
+// 8s without video metadata = move to the next provider in the match queue.
 function armRetrySlowTimer(token) {
   stopRetrySlowTimer();
   RETRY.slowTimer = setTimeout(() => {
     if (token !== state.streamToken) return;
     glowRetry(true, true);
-    autoPressRetry('slow load');
+    showToast('This provider is taking too long — trying the next match source…');
+    advanceProvider(token);
   }, 8000);
 }
 
-// Two source advances within 45s = servers keep dying: glow + auto press once.
+// Keep the retry control visibly available while the player walks its source queue.
 function noteSourceSwitch() {
-  const now = Date.now();
-  RETRY.switches = RETRY.switches.filter((t) => now - t < 45000);
-  RETRY.switches.push(now);
-  if (RETRY.switches.length >= 2) {
-    RETRY.switches = [];
-    glowRetry(true, true);
-    autoPressRetry('servers switching');
-  } else {
-    glowRetry(true);
-  }
-}
-
-function autoPressRetry(reason) {
-  const now = Date.now();
-  if (now - RETRY.lastAuto < 20000 || RETRY.autoCount >= 4) return;
-  RETRY.lastAuto = now;
-  RETRY.autoCount += 1;
-  showToast(`More users on this stream (${reason}) — routing you to a faster server…`);
-  state.cycleCount = 0;
-  playQueueItem();
+  glowRetry(true, true);
 }
 
 function clearRetryGlow() {
   stopRetrySlowTimer();
-  RETRY.switches = [];
   glowRetry(false);
 }
 
@@ -3961,7 +3933,6 @@ document.getElementById('closeModal').addEventListener('click', closeModal);
 document.getElementById('forceRetry').addEventListener('click', () => {
   showToast('Forcing a fresh retry…');
   clearRetryGlow();
-  RETRY.autoCount = 0;
   state.cycleCount = 0;
   playQueueItem();
 });
