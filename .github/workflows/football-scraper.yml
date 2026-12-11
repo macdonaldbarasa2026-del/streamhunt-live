@@ -1,11 +1,16 @@
 name: Football secondary scraper
 
 on:
-  schedule:
-    - cron: '*/5 * * * *'
   workflow_dispatch:
+    inputs:
+      keep_running:
+        description: Continue launching football scrapes every five minutes
+        type: boolean
+        required: false
+        default: true
 
 permissions:
+  actions: write
   contents: read
 
 concurrency:
@@ -15,7 +20,7 @@ concurrency:
 jobs:
   scrape-football:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     env:
       RENDER_INGEST_URL: https://streamhuntapp-ecmc.onrender.com/api/v1/epic/ingest
       WORKER_SECRET: ${{ secrets.WORKER_SECRET }}
@@ -55,3 +60,19 @@ jobs:
           await Promise.all(pending);
           console.log('[FOOTBALL ACTIONS] completed one scrape cycle');
           NODE
+
+      - name: Queue the next five-minute scrape
+        if: ${{ always() && inputs.keep_running }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A single short scrape plus this wait keeps starts about five minutes apart.
+          sleep 270
+          curl --fail --silent --show-error \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/football-scraper.yml/dispatches" \
+            -d '{"ref":"master","inputs":{"keep_running":"true"}}'
