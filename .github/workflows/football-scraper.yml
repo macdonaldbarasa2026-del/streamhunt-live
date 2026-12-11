@@ -20,7 +20,7 @@ jobs:
     env:
       RENDER_INGEST_URL: https://streamhuntapp.onrender.com/api/v1/epic/ingest
       WORKER_SECRET: ${{ secrets.WORKER_SECRET }}
-      MAX_MATCHES: '8'
+      MAX_MATCHES: '20'
       MAX_PROBES: '30'
       MAX_ENTRIES: '110'
     steps:
