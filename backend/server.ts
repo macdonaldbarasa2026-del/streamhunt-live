@@ -24,6 +24,7 @@ const SHADOW_TTL_MS = Number(process.env.SHADOW_TTL_MS || 2 * 60 * 1000); // 2 m
 const SECTION_CACHE_TTL = Number(process.env.SECTION_CACHE_TTL || 120);
 const FETCH_TIMEOUT_MS = Number(process.env.FETCH_TIMEOUT_MS || 60000);
 const MAX_PROXY_BYTES = Number(process.env.MAX_PROXY_BYTES || 25 * 1024 * 1024);
+const STREAM_PROXY_TIMEOUT_MS = 30_000;
 const AGGRESSIVE_MODE = process.env.AGGRESSIVE_MODE === 'true';
 // Render serves scout data from process memory; Cloudflare workers own discovery and refresh scraping.
 // RENDER_CACHE_ONLY: skip heavy CPU scraping (catalog M3U fetch, EpicSport page crawl)
@@ -2148,7 +2149,7 @@ function requestBuffer(url: string, headers: Record<string, string>, redirects =
  let target: URL;
  try { target = new URL(url); } catch { reject(new Error('Invalid proxy target')); return; }
  const lib = target.protocol === 'https:' ? https: http;
- const request = lib.request(target, { method: 'GET', headers, rejectUnauthorized: false, timeout: 25000 }, (response) => {
+ const request = lib.request(target, { method: 'GET', headers, rejectUnauthorized: false, timeout: STREAM_PROXY_TIMEOUT_MS }, (response) => {
  const status = response.statusCode || 0;
  const location = response.headers.location;
  if (status >= 300 && status < 400 && location && redirects > 0) { response.resume(); requestBuffer(new URL(location, target).toString(), headers, redirects - 1).then(resolve).catch(reject); return; }
@@ -2821,7 +2822,7 @@ fastify.get('/api/v1/proxy', async (request, reply) => {
  let lastStatus = 502;
  for (const attempt of attempts) {
  try {
- const fetched = await fetch(target, { redirect: 'follow', signal: AbortSignal.timeout(25000), headers: proxyHeaders(attempt, range) });
+ const fetched = await fetch(target, { redirect: 'follow', signal: AbortSignal.timeout(STREAM_PROXY_TIMEOUT_MS), headers: proxyHeaders(attempt, range) });
  if (fetched.ok) { response = fetched; break; }
  lastStatus = fetched.status;
  if (fetched.status === 404 || fetched.status === 410) break;
