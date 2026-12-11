@@ -3328,7 +3328,7 @@ fastify.post('/api/v1/epic/ingest', async (request, reply) => {
   const provided = String(request.headers['x-worker-secret'] || '');
   if (provided !== secret) return reply.code(401).send({ status: 'error', message: 'Unauthorized' });
   const body = (request.body || {}) as { entries?: PlaylistEntry[] };
-  const incoming = Array.isArray(body.entries) ? body.entries.slice(0, 25) : [];
+  const incoming = Array.isArray(body.entries) ? body.entries.slice(0, 120) : [];
   const streamPattern = /\.m3u8(\?|$)|\.mpd(\?|$)|\.mp4(\?|$)/i;
   const clean = incoming.filter((e) => e && typeof e.url === 'string' && /^https?:\/\//.test(e.url) && streamPattern.test(e.url));
   if (!clean.length) return reply.code(400).send({ status: 'error', message: 'No valid entries' });

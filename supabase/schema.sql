@@ -188,12 +188,68 @@ stable
 security definer
 set search_path = public
 as $$
-  select payload
-  from public.feed_snapshots
-  where kind = p_kind
-    and created_at > now() - (p_max_age_seconds || ' seconds')::interval
-  order by created_at desc
-  limit 1;
+  with latest_snapshot as (
+    select payload
+    from public.feed_snapshots
+    where kind = p_kind
+      and created_at > now() - (greatest(coalesce(p_max_age_seconds, 600), 0) || ' seconds')::interval
+    order by created_at desc
+    limit 1
+  ),
+  base_items as (
+    select elem as item
+    from latest_snapshot s
+    cross join lateral jsonb_array_elements(
+      case
+        when jsonb_typeof(s.payload) = 'array' then s.payload
+        when jsonb_typeof(s.payload->'data') = 'array' then s.payload->'data'
+        else '[]'::jsonb
+      end
+    ) as x(elem)
+  ),
+  scraped_items as (
+    select
+      s.url,
+      s.last_seen,
+      jsonb_build_object(
+        'id', 'scraped-' || md5(s.url),
+        'category', 'SPORTS',
+        'title', coalesce(nullif(s.title, ''), 'Scraped sports stream'),
+        'description', concat_ws(' • ', 'Fresh scraper link', nullif(s.title, '')),
+        'thumbnailUrl', s.logo,
+        'streamManifestUrl', s.url,
+        'isLive', true,
+        'country', s.country,
+        'countryName', '',
+        'userAgent', s.user_agent,
+        'referer', s.referer,
+        'clearkey', s.clearkey
+      ) as item
+    from public.streams s
+    where p_kind = 'empire'
+      and s.source = 'epic'
+      and not s.dead
+      and s.last_seen > now() - (greatest(coalesce(p_max_age_seconds, 600), 0) || ' seconds')::interval
+  ),
+  combined as (
+    select item, 0 as source_rank, last_seen as sort_at
+    from scraped_items
+    union all
+    select b.item, 1 as source_rank, null::timestamptz as sort_at
+    from base_items b
+    where not exists (
+      select 1
+      from scraped_items s
+      where s.url = b.item->>'streamManifestUrl'
+    )
+  )
+  select case
+    when p_kind = 'empire' then coalesce(
+      (select jsonb_agg(item order by source_rank, sort_at desc nulls last) from combined),
+      '[]'::jsonb
+    )
+    else (select payload from latest_snapshot)
+  end;
 $$;
 
 -- ---------------------------------------------------------------------------

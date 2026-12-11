@@ -115,9 +115,9 @@ function numeric(value, fallback) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-// "Somebody opened the app": nudge the origin to push its latest scrape into
-// Supabase, then read Postgres. Warm returns immediately, so this costs well
-// under a second when Render is awake and never blocks the response if not.
+// "Somebody opened the app": ask the origin to refresh Supabase, but keep the
+// current feed read off that network round trip. Coalesce concurrent nudges
+// and cap them to one per isolate every five seconds to avoid warm-request noise.
 async function nudgeOrigin(env) {
   try {
     await fetch(getOrigin(env) + '/api/v1/warm', {
@@ -127,6 +127,22 @@ async function nudgeOrigin(env) {
   } catch (err) {
     // Cold origin is fine — Supabase still has the last successful sync.
   }
+}
+
+let lastOriginNudgeAt = 0;
+let originNudgeInFlight = null;
+function scheduleOriginNudge(env, ctx) {
+  if (originNudgeInFlight) {
+    ctx.waitUntil(originNudgeInFlight);
+    return;
+  }
+  const now = Date.now();
+  if (now - lastOriginNudgeAt < 5000) return;
+  lastOriginNudgeAt = now;
+  originNudgeInFlight = nudgeOrigin(env).finally(() => {
+    originNudgeInFlight = null;
+  });
+  ctx.waitUntil(originNudgeInFlight);
 }
 
 function extractMissingLive(rows) {
@@ -284,7 +300,7 @@ async function supabaseResponse(url, env, ctx) {
 
   if (url.pathname === '/api/v1/sports/events') {
     if (hasUnsupportedEventFilters(url)) return null;
-    await nudgeOrigin(env);
+    scheduleOriginNudge(env, ctx);
     const rows = await sbRpc(env, 'get_feed', {
       p_max_age_seconds: feedMax,
       p_state: url.searchParams.get('state') || null,
