@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     env:
-      RENDER_INGEST_URL: https://streamhuntapp.onrender.com/api/v1/epic/ingest
+      RENDER_INGEST_URL: https://streamhuntapp-ecmc.onrender.com/api/v1/epic/ingest
       WORKER_SECRET: ${{ secrets.WORKER_SECRET }}
       MAX_MATCHES: '20'
       MAX_PROBES: '30'
