@@ -10,6 +10,7 @@ crons = ["*/15 * * * *"]
 [vars]
 ORIGIN = "https://streamhuntapp-ecmc.onrender.com"
 SCOUT_URL = "https://streamhunt-scout.curlwet.workers.dev/run"
+FOOTBALL_SCOUT_URL = "https://streamhunt-football.simiyumacdonald1.workers.dev/run"
 SUPABASE_URL = "https://zvkxklfsosaxpfukbuth.supabase.co"
 # anon key is public by design but keep it as a secret so it can be rotated:
 #   wrangler secret put SUPABASE_ANON_KEY

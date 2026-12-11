@@ -173,47 +173,45 @@ function extractMissingLive(rows) {
 // in the last 45s (or 20s when live matches have no streams), trigger a fresh
 // scrape in the background and pass any live matches missing streams.
 function nudgeScout(env, ctx, missingLive = []) {
-  const scoutUrl = String(env.SCOUT_URL || '').trim();
+  const scoutUrls = [...new Set([
+    String(env.SCOUT_URL || '').trim(),
+    String(env.FOOTBALL_SCOUT_URL || '').trim(),
+  ].filter(Boolean))];
   const secret = String(env.SCOUT_SECRET || env.WORKER_SECRET || '');
-  if (!scoutUrl || !secret || !ctx) return;
+  if (!scoutUrls.length || !secret || !ctx) return;
   const hasMissing = Array.isArray(missingLive) && missingLive.length > 0;
-  ctx.waitUntil((async () => {
+  ctx.waitUntil(Promise.allSettled(scoutUrls.map(async (scoutUrl, index) => {
+    const source = index === 0 ? 'scout' : 'football';
+    const key = `scraper:${source}:launch_ts`;
+    const now = Date.now();
     try {
-      const now = Date.now();
-      if (hasMissing) {
-        const lastMissing = Number(await env.CACHE.get('scout:missing_live_ts')) || 0;
-        if (now - lastMissing < 20_000) return;
-        await Promise.all([
-          env.CACHE.put('scout:missing_live_ts', String(now)),
-          env.CACHE.put('scout:nudge_ts', String(now)),
-        ]);
-        await fetch(scoutUrl, {
-          method: 'POST',
-          headers: {
-            'x-worker-secret': secret,
-            'content-type': 'application/json',
-            'user-agent': 'streamhunt-edge-nudge/1.2',
-          },
-          body: JSON.stringify({
-            reason: 'missing_live',
-            count: missingLive.length,
-            missing: missingLive,
-          }),
-          signal: AbortSignal.timeout(25000),
-        });
-        return;
-      }
-      const last = Number(await env.CACHE.get('scout:nudge_ts')) || 0;
-      if (now - last < 45_000) return;
-      await env.CACHE.put('scout:nudge_ts', String(now));
-      await fetch(scoutUrl, {
-        headers: { 'x-worker-secret': secret, 'user-agent': 'streamhunt-edge-nudge/1.2' },
+      const last = Number(await env.CACHE.get(key)) || 0;
+      const cooldown = hasMissing ? 20_000 : 45_000;
+      if (now - last < cooldown) return;
+      await env.CACHE.put(key, String(now));
+      const response = await fetch(scoutUrl, {
+        method: 'POST',
+        headers: {
+          'x-worker-secret': secret,
+          'content-type': 'application/json',
+          'user-agent': 'streamhunt-edge-nudge/1.3',
+        },
+        body: JSON.stringify({
+          reason: hasMissing ? 'missing_live' : 'app_launch',
+          source: 'edge',
+          count: missingLive.length,
+          missing: missingLive,
+        }),
         signal: AbortSignal.timeout(25000),
       });
-    } catch {
-      // Background nudge failure must never affect catalog reads.
+      if (!response.ok) {
+        console.warn(`[EDGE] ${source} scraper nudge returned ${response.status}`);
+      }
+    } catch (err) {
+      // Each scraper is independent; a failed nudge must not block other workers or app reads.
+      console.warn(`[EDGE] ${source} scraper nudge failed: ${err && err.message}`);
     }
-  })());
+  })));
 }
 
 function emptyFeedResponse() {
