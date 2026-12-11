@@ -244,10 +244,14 @@ as $$
     )
   )
   select case
-    when p_kind = 'empire' then coalesce(
-      (select jsonb_agg(item order by source_rank, sort_at desc nulls last) from combined),
-      '[]'::jsonb
-    )
+    when p_kind = 'empire' then case
+      when exists (select 1 from latest_snapshot) or exists (select 1 from scraped_items)
+        then coalesce(
+          (select jsonb_agg(item order by source_rank, sort_at desc nulls last) from combined),
+          '[]'::jsonb
+        )
+      else null
+    end
     else (select payload from latest_snapshot)
   end;
 $$;
