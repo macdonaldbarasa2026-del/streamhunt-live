@@ -54,7 +54,7 @@ jobs:
           while (Date.now() < stopAt) {
             const pending = [];
             await worker.scheduled(
-              { cron: '1-59/5 * * * *', scheduledTime: Date.now() },
+              { cron: '*/5 * * * *', scheduledTime: Date.now() },
               process.env,
               { waitUntil: (promise) => pending.push(promise) },
             );
