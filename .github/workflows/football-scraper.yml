@@ -1,0 +1,58 @@
+name: Football secondary scraper
+
+on:
+  schedule:
+    # GitHub Actions cron is UTC. This stays independent of both Cloudflare workers.
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: football-secondary-scraper
+  cancel-in-progress: false
+
+jobs:
+  scrape-football:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      RENDER_INGEST_URL: https://streamhuntapp.onrender.com/api/v1/epic/ingest
+      WORKER_SECRET: ${{ secrets.WORKER_SECRET }}
+      MAX_MATCHES: '8'
+      MAX_PROBES: '30'
+      MAX_ENTRIES: '110'
+    steps:
+      - name: Check out the football worker
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate required secret
+        shell: bash
+        run: |
+          if [[ -z "$WORKER_SECRET" ]]; then
+            echo "Repository secret WORKER_SECRET is missing." >&2
+            exit 1
+          fi
+
+      - name: Run one football scrape and publish its links
+        shell: bash
+        run: |
+          # Load the existing ESM worker as .mjs without editing its source.
+          cp "worker football/index.js" "$RUNNER_TEMP/football-worker.mjs"
+          node --input-type=module <<'NODE'
+          const workerUrl = new URL(`file://${process.env.RUNNER_TEMP}/football-worker.mjs`);
+          const { default: worker } = await import(workerUrl.href);
+          const pending = [];
+          await worker.scheduled(
+            { cron: '*/5 * * * *', scheduledTime: Date.now() },
+            process.env,
+            { waitUntil: (promise) => pending.push(promise) },
+          );
+          await Promise.all(pending);
+          NODE
