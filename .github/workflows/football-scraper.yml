@@ -1,16 +1,11 @@
 name: Football secondary scraper
 
 on:
+  schedule:
+    - cron: '*/5 * * * *'
   workflow_dispatch:
-    inputs:
-      keep_running:
-        description: Continue launching football scrapes about every five minutes
-        type: boolean
-        required: false
-        default: true
 
 permissions:
-  actions: write
   contents: read
 
 concurrency:
@@ -20,7 +15,7 @@ concurrency:
 jobs:
   scrape-football:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 5
     env:
       RENDER_INGEST_URL: https://streamhuntapp-ecmc.onrender.com/api/v1/epic/ingest
       WORKER_SECRET: ${{ secrets.WORKER_SECRET }}
@@ -44,44 +39,19 @@ jobs:
             exit 1
           fi
 
-      - name: Scrape repeatedly and publish football links
+      - name: Scrape once and publish football links
         shell: bash
         run: |
           cp "worker football/index.js" "$RUNNER_TEMP/football-worker.mjs"
           node --input-type=module <<'NODE'
           const workerUrl = new URL(`file://${process.env.RUNNER_TEMP}/football-worker.mjs`);
           const { default: worker } = await import(workerUrl.href);
-          const stopAt = Date.now() + 4 * 60 * 1000;
-          let cycles = 0;
-
-          while (Date.now() < stopAt) {
-            const pending = [];
-            await worker.scheduled(
-              { cron: '*/5 * * * *', scheduledTime: Date.now() },
-              process.env,
-              { waitUntil: (promise) => pending.push(promise) },
-            );
-            await Promise.all(pending);
-            cycles += 1;
-            if (Date.now() + 20_000 >= stopAt) break;
-            await new Promise((resolve) => setTimeout(resolve, 5_000));
-          }
-
-          console.log(`[FOOTBALL ACTIONS] completed cycles=${cycles}`);
+          const pending = [];
+          await worker.scheduled(
+            { cron: '*/5 * * * *', scheduledTime: Date.now() },
+            process.env,
+            { waitUntil: (promise) => pending.push(promise) },
+          );
+          await Promise.all(pending);
+          console.log('[FOOTBALL ACTIONS] completed one scrape cycle');
           NODE
-
-      - name: Start the next five-minute scrape window
-        if: ${{ always() && inputs.keep_running }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Leave a short gap so successive runs stay near five-minute intervals.
-          sleep 45
-          curl --fail --silent --show-error \
-            -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/football-scraper.yml/dispatches" \
-            -d '{"ref":"master","inputs":{"keep_running":"true"}}'
