@@ -1,13 +1,11 @@
 # Football secondary scraper
 
-GitHub Actions runs this football-only worker every five minutes. Each run invokes one scrape and posts verified football stream links to the website ingest endpoint. The existing Cloudflare workers and their directories are separate and are not changed by this workflow.
+This football-only GitHub Actions worker scrapes for up to four minutes per run, posts verified links to the Render ingest endpoint, then starts the next run about five minutes after the previous one began. The first run is started from **Actions → Football secondary scraper → Run workflow**. Keep `keep_running` enabled to continue the loop; disable it for a one-time run.
+
+The existing Cloudflare workers and their files are separate and remain unchanged.
 
 ## GitHub setup
 
-In the repository, add an Actions secret named `WORKER_SECRET` with the same ingest secret configured on the website backend:
+The repository Actions secret `WORKER_SECRET` must match the website backend's ingest secret. It is stored under **Settings → Secrets and variables → Actions**. The action passes it only to the football worker; it is never written to the repository.
 
-**Settings → Secrets and variables → Actions → New repository secret**
-
-The ingest URL is configured in `.github/workflows/football-scraper.yml`. The workflow also supports a manual run from **Actions → Football secondary scraper → Run workflow**.
-
-A workflow run is limited to four minutes, and concurrency prevents overlapping runs. GitHub schedule times use UTC and may start a few minutes after the requested time.
+To stop the recurring loop, disable the workflow in GitHub Actions. The workflow uses a repository-scoped Actions token to dispatch its next run.
