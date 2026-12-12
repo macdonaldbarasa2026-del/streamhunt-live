@@ -477,6 +477,15 @@ main.view.active { display: block; }
   filter: drop-shadow(0 2px 6px rgba(255,42,75,.55));
 }
 .badge-hot::before { content: ''; width: 4.5px; height: 4.5px; border-radius: 50%; background: #fff; animation: pulse 1s infinite; }
+.badge-quality {
+  position: absolute; top: 7px; left: 7px; z-index: 3;
+  font-size: 8px; font-weight: 900; letter-spacing: .5px;
+  padding: 2px 6px; border-radius: 3px;
+  text-transform: uppercase;
+}
+.badge-hd { background: linear-gradient(135deg, #00d4ff, #0099cc); color: #fff; }
+.badge-4k { background: linear-gradient(135deg, #ff00ff, #cc00cc); color: #fff; }
+.badge-sd { background: linear-gradient(135deg, #888, #666); color: #fff; }
 .card.is-hot .badge-decrypt { top: auto; bottom: 7px; right: 7px; }
 .card.is-hot {
   border-width: 2px;
@@ -2656,11 +2665,21 @@ function cardHtml(item, wide = false) {
     ? `<img src="${escapeHtml(item.thumbnailUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><img class="fallback-logo" src="/icons/icon-192.png" alt="" aria-hidden="true" loading="lazy" hidden>`
     : fallbackLogo;
   const visited = hasVisitedCard('channel', item.streamManifestUrl || '');
+  
+  // Detect quality from title/URL
+  const qualityText = String(item.title || item.description || item.streamManifestUrl || '').toUpperCase();
+  let qualityBadge = '';
+  if (/1080|FHD|FULL HD/i.test(qualityText)) qualityBadge = '<span class="badge-quality badge-hd">1080p</span>';
+  else if (/720|HD/i.test(qualityText)) qualityBadge = '<span class="badge-quality badge-hd">HD</span>';
+  else if (/480|4K|UHD/i.test(qualityText)) qualityBadge = '<span class="badge-quality badge-4k">4K</span>';
+  else if (/SD|STANDARD/i.test(qualityText)) qualityBadge = '<span class="badge-quality badge-sd">SD</span>';
+  
   return `<button class="card${wide ? ' wide' : ''}${stats.isHot ? ' is-hot' : ''}${visited ? ' is-visited' : ''}" data-url="${escapeHtml(item.streamManifestUrl || '')}">
     <div class="card-media">
       ${logo}
       ${visited ? '<span class="visited-badge">VISITED</span>' : ''}
       <span class="badge-live">LIVE</span>
+      ${qualityBadge}
       ${decrypted ? '<span class="badge-decrypt">DECRYPTED</span>' : ''}
       ${stats.isHot ? '<span class="badge-hot">HOT</span>' : ''}
     </div>
