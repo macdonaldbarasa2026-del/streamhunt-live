@@ -1813,12 +1813,16 @@ class SportsFinder {
   // match than the card promised. If the event's own broadcast networks
   // (from ESPN) are not in the catalog, the card shows "No stream yet"
   // instead of a wrong match.
-  if (bestScore >= 100) {
+  // BUT: For live matches (state === 'in'), lower the threshold to 50 so they
+  // at least get some streams attached, even if not perfect broadcaster matches.
+  const isLiveMatch = event.state === 'in';
+  const threshold = isLiveMatch ? 50 : 100;
+  if (bestScore >= threshold) {
     mode = 'broadcaster';
     // Mode applies to EVERY attached stream, not just the best one: channels
     // with weaker evidence (context-only scores like "Sky Sports NFL" on an
     // NCAA card) air different fixtures and must not ride along.
-    scored = scored.filter((item) => item.score >= 100);
+    scored = scored.filter((item) => item.score >= threshold);
   } else {
     scored = [];
   }
