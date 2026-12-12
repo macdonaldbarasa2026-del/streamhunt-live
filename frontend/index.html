@@ -486,6 +486,14 @@ main.view.active { display: block; }
 .badge-hd { background: linear-gradient(135deg, #00d4ff, #0099cc); color: #fff; }
 .badge-4k { background: linear-gradient(135deg, #ff00ff, #cc00cc); color: #fff; }
 .badge-sd { background: linear-gradient(135deg, #888, #666); color: #fff; }
+.badge-best {
+  position: absolute; bottom: 7px; left: 7px; z-index: 3;
+  font-size: 8px; font-weight: 900; letter-spacing: .5px;
+  background: linear-gradient(135deg, #ffd700, #ffed4e); color: #000;
+  padding: 2px 6px; border-radius: 3px;
+  text-transform: uppercase;
+  box-shadow: 0 2px 8px rgba(255,215,0,.6);
+}
 .card.is-hot .badge-decrypt { top: auto; bottom: 7px; right: 7px; }
 .card.is-hot {
   border-width: 2px;
@@ -2674,12 +2682,17 @@ function cardHtml(item, wide = false) {
   else if (/480|4K|UHD/i.test(qualityText)) qualityBadge = '<span class="badge-quality badge-4k">4K</span>';
   else if (/SD|STANDARD/i.test(qualityText)) qualityBadge = '<span class="badge-quality badge-sd">SD</span>';
   
+  // Check if this is the best stream
+  const isBest = item.verified && getStreamQuality(item) >= 3;
+  const bestBadge = isBest ? '<span class="badge-best">BEST</span>' : '';
+  
   return `<button class="card${wide ? ' wide' : ''}${stats.isHot ? ' is-hot' : ''}${visited ? ' is-visited' : ''}" data-url="${escapeHtml(item.streamManifestUrl || '')}">
     <div class="card-media">
       ${logo}
       ${visited ? '<span class="visited-badge">VISITED</span>' : ''}
       <span class="badge-live">LIVE</span>
       ${qualityBadge}
+      ${bestBadge}
       ${decrypted ? '<span class="badge-decrypt">DECRYPTED</span>' : ''}
       ${stats.isHot ? '<span class="badge-hot">HOT</span>' : ''}
     </div>
@@ -2700,6 +2713,33 @@ function serverLabel(stream) {
   if (hit) return hit;
   if (title) return title.replace(/\b(HD|SD|UHD|FHD|4K|LIVE)\b.*$/, '').trim().split(/\s+/).slice(0, 2).join(' ');
   return 'SERVER';
+}
+
+// Detect best quality stream
+function getStreamQuality(stream) {
+  const text = String(stream.title || stream.description || stream.streamManifestUrl || '').toUpperCase();
+  if (/1080|FHD|FULL HD/i.test(text)) return 4;
+  if (/720|HD/i.test(text)) return 3;
+  if (/4K|UHD|2160/i.test(text)) return 5;
+  if (/480/i.test(text)) return 2;
+  if (/SD|STANDARD/i.test(text)) return 1;
+  return 0;
+}
+
+function findBestStream(streams) {
+  if (!streams || !streams.length) return null;
+  let best = null;
+  let bestScore = -1;
+  for (const s of streams) {
+    const quality = getStreamQuality(s);
+    const verified = s.verified ? 1 : 0;
+    const score = quality * 10 + verified;
+    if (score > bestScore) {
+      bestScore = score;
+      best = s;
+    }
+  }
+  return best;
 }
 
 function kickoffLabel(match) {
