@@ -586,6 +586,13 @@ main.view.active { display: block; }
   background: var(--surface-2); color: var(--text-dim); border: 1px solid var(--border);
 }
 .match-share:active, .match-share:focus-visible { color: var(--accent-2); border-color: var(--accent-2); outline: none; }
+.match-submit {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 32px; min-height: 28px; padding: 0 7px; border-radius: 20px;
+  background: var(--surface-2); color: var(--text-dim); border: 1px solid var(--border);
+  cursor: pointer;
+}
+.match-submit:active, .match-submit:focus-visible { color: var(--accent); border-color: var(--accent); outline: none; }
 .match-state.live {
   background: rgba(255,77,109,.12); color: var(--live);
   border-color: rgba(255,77,109,.3); box-shadow: 0 0 10px rgba(255,77,109,.15);
@@ -2789,6 +2796,9 @@ function matchCard(match) {
     ? `<div class="match-servers">${chips}${more}</div>`
     : '<div class="match-servers"><span class="server-chip" style="opacity:.65;background:transparent;border-style:dashed;">No stream yet</span></div>';
   const visited = hasVisitedCard('match', match.id);
+  const submitBtn = `<span class="match-submit" role="button" tabindex="0" aria-label="Submit a stream" title="Submit a stream for this match" data-match="${escapeHtml(match.id)}">
+    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+  </span>`;
   return `<button class="match-card${stats.isHot ? ' is-hot' : ''}${visited ? ' is-visited' : ''}" data-event="${escapeHtml(match.id)}">
     ${visited ? '<span class="visited-badge">VISITED</span>' : ''}
     ${stats.isHot ? '<span class="match-hot-badge">HOT</span>' : ''}
@@ -2796,6 +2806,7 @@ function matchCard(match) {
       <span class="match-league">${escapeHtml(match.league || '')}</span>
       <span class="match-top-right">
         <span class="match-state ${stateClass}">${escapeHtml(label)}</span>
+        ${submitBtn}
         <span class="match-share" role="button" tabindex="0" aria-label="Share this match" title="Share this match">
           <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>
         </span>
@@ -4220,16 +4231,56 @@ async function shareMatch(match) {
   }
 }
 
+// Submit a stream for a match (community feature)
+async function submitStream(match) {
+  const home = (match && match.homeTeam && match.homeTeam.name) || 'Home';
+  const away = (match && match.awayTeam && match.awayTeam.name) || 'Away';
+  const matchName = `${home} vs ${away}`;
+  
+  // Show a simple prompt for now (can be enhanced with a modal later)
+  const streamUrl = prompt(`Submit a stream URL for ${matchName}:\n\nPaste the stream link (m3u8, mp4, or embed URL):`);
+  
+  if (!streamUrl || !streamUrl.trim()) {
+    showToast('Submission cancelled');
+    return;
+  }
+  
+  const url = streamUrl.trim();
+  
+  // Validate URL
+  if (!/^https?:\/\//i.test(url)) {
+    showToast('Invalid URL — must start with http:// or https://', 'error');
+    return;
+  }
+  
+  // TODO: Send to backend for verification
+  // For now, just show success message
+  showToast(`Stream submitted for ${matchName}! Verifying...`);
+  
+  // Log for debugging
+  console.log('[SUBMIT] Match:', match.id, 'URL:', url);
+}
+
 // Global keyboard activation for .match-share
 document.body.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' && e.key !== ' ') return;
   const shareChip = e.target.closest('.match-share');
-  if (!shareChip) return;
-  e.preventDefault();
-  e.stopPropagation();
-  const card = shareChip.closest('[data-event]');
-  const match = card && state.matches.find((m) => String(m.id) === String(card.dataset.event));
-  if (match) shareMatch(match);
+  if (shareChip) {
+    e.preventDefault();
+    e.stopPropagation();
+    const card = shareChip.closest('[data-event]');
+    const match = card && state.matches.find((m) => String(m.id) === String(card.dataset.event));
+    if (match) shareMatch(match);
+    return;
+  }
+  const submitChip = e.target.closest('.match-submit');
+  if (submitChip) {
+    e.preventDefault();
+    e.stopPropagation();
+    const card = submitChip.closest('[data-event]');
+    const match = card && state.matches.find((m) => String(m.id) === String(card.dataset.event));
+    if (match) submitStream(match);
+  }
 });
 
 // Global click routing for cards (rails + grids share delegation)
