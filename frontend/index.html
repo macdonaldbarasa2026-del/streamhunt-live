@@ -494,6 +494,15 @@ main.view.active { display: block; }
   text-transform: uppercase;
   box-shadow: 0 2px 8px rgba(255,215,0,.6);
 }
+.badge-reliability {
+  position: absolute; bottom: 7px; right: 7px; z-index: 3;
+  font-size: 8px; font-weight: 900; letter-spacing: .5px;
+  padding: 2px 6px; border-radius: 3px;
+  text-transform: uppercase;
+}
+.badge-fast { background: linear-gradient(135deg, #00ff88, #00cc6a); color: #000; }
+.badge-reliable { background: linear-gradient(135deg, #4CAF50, #45a049); color: #fff; }
+.badge-slow { background: linear-gradient(135deg, #ff9800, #f57c00); color: #fff; }
 .card.is-hot .badge-decrypt { top: auto; bottom: 7px; right: 7px; }
 .card.is-hot {
   border-width: 2px;
@@ -2659,6 +2668,56 @@ function getStreamStats(key, opts = {}) {
   return { viewers, formatted: formatViewerCount(viewers), label, isHot };
 }
 
+// Speed/reliability tracking for streams
+const streamPerformance = new Map();
+
+function recordStreamLoad(streamUrl, loadTime, success) {
+  if (!streamUrl) return;
+  const key = streamUrl.split('?')[0]; // Remove query params for consistent tracking
+  if (!streamPerformance.has(key)) {
+    streamPerformance.set(key, { loads: 0, successes: 0, avgTime: 0, totalTime: 0 });
+  }
+  const perf = streamPerformance.get(key);
+  perf.loads++;
+  if (success) {
+    perf.successes++;
+    perf.totalTime += loadTime;
+    perf.avgTime = perf.totalTime / perf.successes;
+  }
+}
+
+function getStreamReliability(streamUrl) {
+  if (!streamUrl) return null;
+  const key = streamUrl.split('?')[0];
+  const perf = streamPerformance.get(key);
+  if (!perf || perf.loads < 3) return null; // Need at least 3 loads
+  
+  const reliability = (perf.successes / perf.loads) * 100;
+  const speed = perf.avgTime;
+  
+  return {
+    reliability: Math.round(reliability),
+    avgLoadTime: Math.round(speed),
+    totalLoads: perf.loads,
+  };
+}
+
+function reliabilityBadgeHtml(streamUrl) {
+  const rel = getStreamReliability(streamUrl);
+  if (!rel) return '';
+  
+  let badge = '';
+  if (rel.reliability >= 90 && rel.avgLoadTime < 2000) {
+    badge = '<span class="badge-reliability badge-fast">⚡ FAST</span>';
+  } else if (rel.reliability >= 75) {
+    badge = '<span class="badge-reliability badge-reliable">✓ RELIABLE</span>';
+  } else if (rel.reliability < 50) {
+    badge = '<span class="badge-reliability badge-slow">⚠ SLOW</span>';
+  }
+  
+  return badge;
+}
+
 function viewerPillHtml(stats) {
   return `<span class="viewer-pill${stats.isHot ? ' hot' : ''}" data-vcount="${stats.viewers}" data-vbase="${stats.viewers}" data-vlabel="${stats.label}"><i class="v-dot"></i><span class="v-text">${escapeHtml(stats.formatted)} ${stats.label}</span></span>`;
 }
@@ -2711,6 +2770,9 @@ function cardHtml(item, wide = false) {
   const isBest = item.verified && getStreamQuality(item) >= 3;
   const bestBadge = isBest ? '<span class="badge-best">BEST</span>' : '';
   
+  // Add reliability badge
+  const reliabilityBadge = reliabilityBadgeHtml(item.streamManifestUrl);
+  
   return `<button class="card${wide ? ' wide' : ''}${stats.isHot ? ' is-hot' : ''}${visited ? ' is-visited' : ''}" data-url="${escapeHtml(item.streamManifestUrl || '')}">
     <div class="card-media">
       ${logo}
@@ -2718,6 +2780,7 @@ function cardHtml(item, wide = false) {
       <span class="badge-live">LIVE</span>
       ${qualityBadge}
       ${bestBadge}
+      ${reliabilityBadge}
       ${decrypted ? '<span class="badge-decrypt">DECRYPTED</span>' : ''}
       ${stats.isHot ? '<span class="badge-hot">HOT</span>' : ''}
     </div>
@@ -4328,7 +4391,17 @@ document.body.addEventListener('click', (e) => {
   const item = byUrl(state.empire.TV) || byUrl(state.empire.SPORTS) || byUrl(state.empire.MUSIC)
     || byUrl(state.empire.MOVIES) || byUrl(state.empire.SERIES) || byUrl(state.empire.KIDS)
     || byUrl(state.empire.NEWS) || byUrl(state.empire.DOCS) || byUrl(state.tvItems);
-  if (item) { markVisitedCard('channel', item.streamManifestUrl, card); openPlayer(item); }
+  if (item) { 
+    markVisitedCard('channel', item.streamManifestUrl, card); 
+    const startTime = performance.now();
+    openPlayer(item);
+    // Track stream load performance
+    setTimeout(() => {
+      const loadTime = performance.now() - startTime;
+      const success = document.querySelector('video') && !document.querySelector('video').error;
+      recordStreamLoad(item.streamManifestUrl, loadTime, success);
+    }, 3000); // Check after 3 seconds
+  }
 });
 
 // ---------- INIT ----------
