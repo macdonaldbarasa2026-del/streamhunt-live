@@ -1,9 +1,19 @@
-//streamhunt v4.0
-//powerfull fetcher and scrabber
+//streamhunt v4.1
+//powerfull fetcher and scrabber — strengthened with football worker parity
 // INGEST CONTRACT (unchanged):
 //   POST env.RENDER_INGEST_URL  header x-worker-secret  body {entries:[entry]}
 //   entry = {url,title,logo,group,tvgId,country,userAgent,referer,clearkey}
 //   /run -> x-worker-secret -> text/plain summary
+//
+// v4.1 additions (football worker parity):
+//   - 13 more football-dedicated sources (StreamEast, Sportsurge, MethStreams, etc.)
+//   - QStash durable ingest with direct POST fallback
+//   - Expanded LEAGUE_TAGS (Copa del Rey, Coppa Italia, DFB Pokal, FA Cup, etc.)
+//   - Expanded TEAM_WORDS (Celtic, Rangers, Benfica, Porto, Galatasaray, etc.)
+//   - aet/pen detection in isLive()
+//   - kickoffFrom() + staleMatch() for time-based filtering
+//   - STOP_TOKENS for match token filtering
+//   - Webhook notification to Render
 //
 // v3.3 additions (free-tier safe, no contract change):
 //   - segment camouflage sniffing (RIFF/WEBP+EXIF, PNG+kwLn) so image-wrapped
@@ -85,12 +95,16 @@ const LEAGUE_TAGS = {
   'la liga':'LaLiga','liga de españa':'LaLiga','serie a':'Serie A','bundesliga':'Bundesliga','ligue 1':'Ligue 1',
   'eredivisie':'Eredivisie','championship':'EFL Champ','national league':'N-League','super league':'SL',
   'primeira liga':'Primeira','ligue 2':'Ligue 2','serie b':'Serie B','2. bundesliga':'2.Bundesliga',
+  'copa del rey':'Copa Rey','coppa italia':'Coppa','dfb pokal':'DFB Pokal','fa cup':'FA Cup',
+  'carabao cup':'EFL Cup','league cup':'EFL Cup','scottish cup':'Scot Cup','copa libertadores':'Libertadores',
   'nba':'NBA','wnba':'WNBA','mlb':'MLB','nhl':'NHL','nfl':'NFL','ncaaf':'NCAA FBS','ncaam':'NCAAM',
   'ufc':'UFC','belt tiffany':'UFC','belly':'UFC','f1':'F1','formula 1':'F1','motogp':'MotoGP',
   'atp':'ATP','wta':'WTA','grand slam':'Grand Slam','cricket':'Cricket','test match':'Cricket',
 };
 const LEAGUE_MAP = Object.keys(LEAGUE_TAGS).map((k)=>({re:new RegExp(k,'i'),tag:LEAGUE_TAGS[k]}));
-const TEAM_WORDS = new Set(('manchester united city arsenal liverpool chelsea tottenham spurs newcastle everton wolves wolverhampton brighton brentford fulham crystal palace west ham aston villa bordeaux paris saint germain barcelona atletico madrid real sevilla valencia villarreal betis sociedad bayern munich dortmund leverkusen frankfurt stuttgart leipzig inter juventus milan lazio roma napoli atalanta fiorentina genoa bologna portsmouth lyon marseille monaco lille ajax psv feyenoord utrecht twente az vitesse telstar groningen venlo willem heerenveen sparta sittard zwolle go ahead eagles excelsior den haag cambuur nec nijmegen').split(' '));
+const TEAM_WORDS = new Set(('manchester united city arsenal liverpool chelsea tottenham spurs newcastle everton wolves wolverhampton brighton brentford fulham crystal palace west ham aston villa bordeaux paris saint germain barcelona atletico madrid real sevilla valencia villarreal betis sociedad bayern munich dortmund leverkusen frankfurt stuttgart leipzig inter juventus milan lazio roma napoli atalanta fiorentina genoa bologna portsmouth lyon marseille monaco lille ajax psv feyenoord utrecht twente az vitesse telstar groningen venlo willem heerenveen sparta sittard zwolle go ahead eagles excelsior den haag cambuur nec nijmegen celtic rangers benfica porto sporting braga galatasaray fenerbahce besiktas olympiacos panathinaikos anderlecht brugge leeds southampton leicester nottingham forest bournemouth luton burnley sheffield sunderland middlesbrough norwich watford millwall hull stoke swansea cardiff birmingham coventry preston barnsley wigan bolton charlton ipswich').split(' '));
+
+const STOP_TOKENS = new Set(['the','and','fc','afc','cf','sc','fk','cd','ud','sv','vs','live','stream','hd','tv','sport','sports','channel','match','watch','player','free','link','links','streams','today','now']);
 
 const decodeEntities = (s) => String(s||'')
   .replace(/&#(\d+);/g,(_,d)=>String.fromCodePoint(+d))
@@ -111,7 +125,7 @@ function utcMinutesNow(){
   return d.getUTCHours()*60 + d.getUTCMinutes();
 }
 function isLive(text, tzOffsetMinutes = DEFAULT_TZ_OFFSET_MIN){
-  if(/\b(final|finished|ended|postponed|ft|ht)\b/i.test(text)) return false;
+  if(/\b(final|finished|ended|postponed|ft|ht|aet|pen)\b/i.test(text)) return false;
   if(/\b(live|in play|kickoff|started|in progress|ongoing|2nd half|1st half|halftime)\b/i.test(text)) return true;
   if(/\btomorrow\b/i.test(text)) return false;
   const mm = text.match(/\b(\d{1,2}):(\d{2})\b/);
@@ -122,6 +136,21 @@ function isLive(text, tzOffsetMinutes = DEFAULT_TZ_OFFSET_MIN){
     const now = utcMinutesNow() + tzOffsetMinutes;
     return page > now - 30 && page < now + 180;
   }
+  return false;
+}
+function kickoffFrom(text){
+  const m = /\b(\d{1,2}):(\d{2})\b/.exec(String(text||''));
+  if(!m) return 0;
+  const hh = +m[1], mi = +m[2];
+  if(hh > 23 || mi > 59) return 0;
+  const d = new Date();
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), hh, mi);
+}
+function staleMatch(m){
+  if(m.live) return false;
+  if(m.kickoff && Date.now() - m.kickoff > 3 * 3600e3) return true;
+  const dateSlug = /\/(\d{4}-\d{2}-\d{2})\//.exec(m.url);
+  if(dateSlug && dateSlug[1] < new Date().toISOString().slice(0,10)) return true;
   return false;
 }
 
@@ -1053,6 +1082,43 @@ function updateMemoryFromResponse(res, source){
   rememberPool(res?.known);
 }
 
+// --- QStash durable ingest (from football worker) -----------------------------
+async function enqueueRenderIngest(env, entries){
+  const token = String(env.QSTASH_TOKEN || '').trim();
+  if(!token) return null;
+  const destination = String(env.RENDER_INGEST_URL || '').trim();
+  if(!destination) throw new Error('RENDER_INGEST_URL is not configured');
+  const base = String(env.QSTASH_URL || 'https://qstash.upstash.io').replace(/\/+$/, '');
+  const publishUrl = `${base}/v2/publish/${destination}`;
+  return fetch(publishUrl, {
+    method:'POST',
+    headers:{
+      'Authorization':`Bearer ${token}`,
+      'Content-Type':'application/json',
+      'Upstash-Forward-x-worker-secret':String(env.WORKER_SECRET || ''),
+      'Upstash-Retries':'5',
+      'Upstash-Flow-Control-Key':'streamhunt-scout-ingest',
+      'Upstash-Flow-Control-Value':'parallelism=1',
+    },
+    body:JSON.stringify({ entries }),
+    signal:AbortSignal.timeout(15000),
+  });
+}
+
+// --- Webhook notification (from football worker) ------------------------------
+async function notifyRender(env, data){
+  if(!env.RENDER_WEBHOOK_URL) return 0;
+  try{
+    await fetch(env.RENDER_WEBHOOK_URL, {
+      method:'POST',
+      headers:{ 'Content-Type':'application/json', 'x-worker-secret': env.WORKER_SECRET || '' },
+      body: JSON.stringify({ event:'scrape', at: Date.now(), ...data }),
+      signal: AbortSignal.timeout(8000),
+    });
+    return 1;
+  }catch{ return 0; }
+}
+
 // --- Sources -----------------------------------------------------------------
 const PRIMARY_SOURCES = [
   { name:'PPV', kind:'index', sport:'football', region:'int',
@@ -1079,6 +1145,21 @@ const SPORTS_STREAMING_WEBSITES = [
   { name:'Pitsport', url:'https://pitsport.st/', sports:['Motorsport'], region:'int' },
   { name:'TimStreams', url:'https://tim-streams.com/', sports:['US Sports'], region:'us' },
   { name:'EpicSport', url:'https://epicsport.me/', sports:['Football'], region:'int' },
+  // --- Added from football worker: 13 more football-dedicated sources ---
+  { name:'StreamEast', url:'https://the.st/football', sports:['Football'], region:'us' },
+  { name:'Sportsurge', url:'https://sportsurge.net/', sports:['Football'], region:'us' },
+  { name:'MethStreams', url:'https://methstreams.com/football', sports:['Football'], region:'us' },
+  { name:'Crackstreams', url:'https://crackstreams.biz/football', sports:['Football'], region:'us' },
+  { name:'WeakSpell', url:'https://weakspell.to/football', sports:['Football'], region:'us' },
+  { name:'SportsBay', url:'https://sportsbay.org/football', sports:['Football'], region:'int' },
+  { name:'FootyBite', url:'https://footybite.to/', sports:['Football'], region:'int' },
+  { name:'HesGoal', url:'https://hesgoal.pro/', sports:['Football'], region:'int' },
+  { name:'Yoursport', url:'https://yoursport.se/football', sports:['Football'], region:'int' },
+  { name:'Stream2Watch', url:'https://www.stream2watch.is/football', sports:['Football'], region:'int' },
+  { name:'Bosscast', url:'https://bosscast.net/', sports:['Football'], region:'us' },
+  { name:'12thPlayer', url:'https://12thplayer.com/football', sports:['Football'], region:'int' },
+  { name:'FirstRow', url:'https://firstrowsports.eu/football', sports:['Football'], region:'us' },
+  { name:'StreamHD', url:'https://streamhd.eu/football', sports:['Football'], region:'int' },
 ];
 
 const isFootballSite = (site)=> site.sports.some(s=>/football|soccer/i.test(s));
@@ -1728,9 +1809,10 @@ async function runCycle(env, mode = 'all', force = false){
   if(!alive.length && scored.length) alive = scored.slice(0,5).map(s=>s.e);
   if(!alive.length) return { scraped:norm.length, alive:0, ingest:0, body:'nothing survived probe', source, secondaryStats, channelStats };
 
-  // 6 - ingest (unchanged contract)
+  // 6 - ingest (QStash durable queue with direct POST fallback)
   try{
-    const res = await fetch(env.RENDER_INGEST_URL, {
+    const queued = await enqueueRenderIngest(env, alive);
+    const res = queued || await fetch(env.RENDER_INGEST_URL, {
       method:'POST',
       headers:{ 'Content-Type':'application/json', 'x-worker-secret': env.WORKER_SECRET || '' },
       body: JSON.stringify({ entries: alive }),
@@ -1739,8 +1821,9 @@ async function runCycle(env, mode = 'all', force = false){
     const body = await res.text();
     let parsed = null;
     try{ parsed = JSON.parse(body); }catch{}
-    if(res.ok && parsed) updateMemoryFromResponse(parsed, source);
-    return { scraped: norm.length, alive: alive.length, ingest: res.status, body, source, secondaryStats, channelStats };
+    if(res.ok && parsed && !queued) updateMemoryFromResponse(parsed, source);
+    const notified = await notifyRender(env, { scraped: norm.length, alive: alive.length, source });
+    return { scraped: norm.length, alive: alive.length, ingest: queued && res.ok ? 202 : res.status, body: queued && res.ok ? `queued for Render delivery: ${body}` : body, source, secondaryStats, channelStats, notified };
   }catch(e){
     return { scraped: norm.length, alive: alive.length, ingest: 0, body: `ingest failed: ${e && e.message}`, source, secondaryStats, channelStats };
   }
@@ -1788,4 +1871,5 @@ export {
   classifyChannel, parseChannelAnchors, GENRE_RULES, GENRE_RANK, MODES,
   sniffSegmentWrap, hasTsSync, expandDlRoutes, discoverMirrors, encodeGoatBody, parseEmbedSlot,
   goatFetch, goatUnlock, DL_PLAYER_ROUTES, DL_EXTRA_FAMILIES, PPV_CATEGORY_ANCHORS,
+  enqueueRenderIngest, notifyRender, kickoffFrom, staleMatch, STOP_TOKENS,
 };
