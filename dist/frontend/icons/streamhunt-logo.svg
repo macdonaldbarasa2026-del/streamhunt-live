@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1241" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="65%"><stop offset="0" stop-color="#0b0216"/><stop offset="0.7" stop-color="#14052b"/><stop offset="1" stop-color="#4a0fa8"/></radialGradient>
+    <linearGradient id="border" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff2bff"/><stop offset="0.5" stop-color="#5b14d6"/><stop offset="1" stop-color="#c026ff"/></linearGradient>
+    <linearGradient id="mag" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff3cff"/><stop offset="1" stop-color="#5a12ff"/></linearGradient>
+    <linearGradient id="magR" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#5a12ff"/><stop offset="0.5" stop-color="#d63cff"/><stop offset="1" stop-color="#ff5cff"/></linearGradient>
+    <linearGradient id="white" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="0.6" stop-color="#f4f0ff"/><stop offset="1" stop-color="#c9b6ff"/></linearGradient>
+    <linearGradient id="hunt" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#d12bff"/><stop offset="1" stop-color="#ff2bff"/></linearGradient>
+    <linearGradient id="film" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#3b1480"/><stop offset="1" stop-color="#8a3cf0"/></linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="8" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <rect x="10" y="10" width="1234" height="1221" rx="340" fill="url(#bg)" stroke="url(#border)" stroke-width="12"/>
+  <g opacity="0.9"><path d="M30 640 C20 470 200 300 450 225" fill="none" stroke="#2a0d5c" stroke-width="150" stroke-linecap="butt"/><path d="M30 640 C20 470 200 300 450 225" fill="none" stroke="url(#film)" stroke-width="150" stroke-dasharray="1 1" opacity="0"/><path d="M-30 650 C-40 440 190 250 440 170" fill="none" stroke="url(#film)" stroke-width="22" stroke-dasharray="22 14"/><path d="M85 640 C85 480 230 330 460 270" fill="none" stroke="url(#film)" stroke-width="22" stroke-dasharray="22 14"/><path d="M60 560 L150 395 M170 520 L255 345 M280 470 L350 310" stroke="url(#film)" stroke-width="12" fill="none"/></g>
+  <g stroke="#fff" stroke-width="12" stroke-linecap="round" fill="#fff"><path d="M873 185 L790 108" fill="none"/><path d="M873 185 L955 98" fill="none"/><circle cx="782" cy="102" r="22"/><circle cx="967" cy="92" r="22"/></g>
+  <path d="M362 572 L205 722 C260 730 330 735 370 740 Z" fill="url(#mag)" stroke="#000" stroke-width="10" stroke-linejoin="round"/><path d="M362 572 C520 640 700 640 800 560 C860 510 840 460 780 428 C900 470 960 560 900 650 C820 740 560 740 370 740 Z" fill="url(#mag)" opacity="0.9"/>
+  <path d="M368 400 C348 290 450 205 620 192 L960 215 C1045 222 1078 250 1078 305 L1078 358 L962 275 L862 382 C780 350 690 322 610 328 C525 338 490 405 506 455 C520 520 560 545 550 560 C450 540 380 490 368 400 Z" fill="url(#white)" stroke="#000" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M780 428 C900 470 985 540 975 640 C960 720 780 790 520 800 C430 805 340 810 278 818 C500 760 760 740 880 660 C950 610 920 520 780 428 Z" fill="url(#white)" stroke="#000" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M578 372 L783 472 L578 588 Z" fill="url(#mag)" stroke="url(#mag)" stroke-width="26" stroke-linejoin="round"/>
+  <g filter="url(#glow)" fill="none" stroke-linecap="round"><path d="M120 735 C130 800 430 775 700 705 C950 640 1190 570 1190 450 C1190 380 1050 355 985 362" stroke="#000" stroke-width="44"/><path d="M120 735 C130 790 430 765 700 697 C950 632 1180 560 1180 450 C1180 385 1050 362 985 368" stroke="url(#magR)" stroke-width="26"/><path d="M140 740 C300 770 560 720 760 660" stroke="#ffd6ff" stroke-width="5" opacity="0.7"/></g>
+  <g font-family="Montserrat, Poppins, Arial Black, Arial, sans-serif" font-weight="900" font-style="italic" font-size="190"><text x="85" y="1005" fill="#fff" textLength="650" lengthAdjust="spacingAndGlyphs">Stream</text><text x="830" y="1005" font-size="130" fill="url(#hunt)">Hunt</text></g>
+  <path d="M235 1130 C500 1030 800 1015 1022 1055 C800 1040 500 1060 235 1130 Z" fill="url(#magR)"/>
+</svg>
