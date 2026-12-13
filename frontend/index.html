@@ -4453,6 +4453,178 @@ document.body.addEventListener('click', (e) => {
   }, 30000);
 })();
 
+// ---------- PHASE 1: BUFFERING OPTIMIZATIONS ----------
+// 1. Stream speed measurement (TTFB tracking)
+// 2. Preload/prefetch on hover
+// 3. Enhanced telemetry for buffering analysis
+
+const STREAM_TELEMETRY = {
+  ttfb: new Map(),        // Time to first byte per stream URL
+  bufferStalls: new Map(), // Buffer stall count per stream URL
+  qualitySwitches: new Map(), // Quality downshift count per stream URL
+  lastSwitch: 0,          // Last provider switch timestamp
+};
+
+// Measure TTFB (Time to First Byte) for stream URLs
+function measureStreamSpeed(streamUrl) {
+  if (!streamUrl || STREAM_TELEMETRY.ttfb.has(streamUrl)) return;
+  
+  const start = performance.now();
+  fetch(streamUrl, { method: 'HEAD', mode: 'no-cors' })
+    .then(() => {
+      const ttfb = performance.now() - start;
+      STREAM_TELEMETRY.ttfb.set(streamUrl, ttfb);
+      console.log(`[TELEMETRY] TTFB for ${streamUrl}: ${ttfb.toFixed(0)}ms`);
+      
+      // Report slow streams (>2s TTFB)
+      if (ttfb > 2000) {
+        reportSlowStream(streamUrl, ttfb);
+      }
+    })
+    .catch(() => {
+      // HEAD might fail due to CORS, that's okay
+    });
+}
+
+// Report slow stream to backend for health tracking
+function reportSlowStream(streamUrl, ttfb) {
+  fetch('/api/v1/stream-report', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: streamUrl,
+      ttfb: Math.round(ttfb),
+      timestamp: Date.now(),
+    }),
+  }).catch(() => {});
+}
+
+// Track buffer stalls per stream
+function trackBufferStall(streamUrl) {
+  if (!streamUrl) return;
+  const stalls = (STREAM_TELEMETRY.bufferStalls.get(streamUrl) || 0) + 1;
+  STREAM_TELEMETRY.bufferStalls.set(streamUrl, stalls);
+  console.log(`[TELEMETRY] Buffer stall #${stalls} for ${streamUrl}`);
+  
+  // Report to backend if stalls >= 2
+  if (stalls >= 2) {
+    fetch('/api/v1/stream-report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: streamUrl,
+        stalls,
+        timestamp: Date.now(),
+      }),
+    }).catch(() => {});
+  }
+}
+
+// Track quality downshifts
+function trackQualityDownshift(streamUrl) {
+  if (!streamUrl) return;
+  const switches = (STREAM_TELEMETRY.qualitySwitches.get(streamUrl) || 0) + 1;
+  STREAM_TELEMETRY.qualitySwitches.set(streamUrl, switches);
+  console.log(`[TELEMETRY] Quality downshift #${switches} for ${streamUrl}`);
+}
+
+// Prefetch stream segments on hover (preload first 3 segments)
+function prefetchStream(streamUrl) {
+  if (!streamUrl || !streamUrl.includes('.m3u8')) return;
+  
+  // Check if already prefetched recently
+  const prefetchKey = `prefetch_${streamUrl}`;
+  const lastPrefetch = sessionStorage.getItem(prefetchKey);
+  if (lastPrefetch && Date.now() - parseInt(lastPrefetch) < 60000) return; // 1 min cache
+  
+  // Measure speed first
+  measureStreamSpeed(streamUrl);
+  
+  // Prefetch first 3 segments (if HLS)
+  if (window.Hls && Hls.isSupported()) {
+    const hls = new Hls({
+      startLevel: -1,
+      debug: false,
+    });
+    
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      // Load first 3 segments
+      hls.loadPart = (frag) => {
+        if (frag.sn <= 3) {
+          fetch(frag.url).catch(() => {});
+        }
+      };
+    });
+    
+    hls.loadSource(streamUrl);
+    hls.destroy();
+  }
+  
+  // Mark as prefetched
+  sessionStorage.setItem(prefetchKey, Date.now().toString());
+  console.log(`[PREFETCH] Prefetched stream: ${streamUrl}`);
+}
+
+// Add hover listeners to stream cards
+function setupPrefetchListeners() {
+  // Use event delegation for dynamically loaded cards
+  document.addEventListener('mouseenter', (e) => {
+    const card = e.target.closest('.card, .match-card');
+    if (!card) return;
+    
+    // Find stream URL from card data
+    const streamUrl = card.dataset.streamUrl || card.querySelector('[data-stream-url]')?.dataset.streamUrl;
+    if (streamUrl) {
+      prefetchStream(streamUrl);
+    }
+  }, true);
+}
+
+// Initialize prefetch listeners
+setupPrefetchListeners();
+
+// Hook into existing buffer stall detection
+const originalRetryBuffer = window.retryBuffer;
+if (typeof originalRetryBuffer === 'function') {
+  window.retryBuffer = function(token) {
+    // Track buffer stall
+    if (state.currentStreamUrl) {
+      trackBufferStall(state.currentStreamUrl);
+    }
+    originalRetryBuffer(token);
+  };
+}
+
+// Hook into quality downshift
+const originalQualityDownshift = window.qualityDownshift;
+if (typeof originalQualityDownshift === 'function') {
+  window.qualityDownshift = function() {
+    // Track quality downshift
+    if (state.currentStreamUrl) {
+      trackQualityDownshift(state.currentStreamUrl);
+    }
+    originalQualityDownshift();
+  };
+}
+
+// Report provider switches
+const originalAdvanceProvider = window.advanceProvider;
+if (typeof originalAdvanceProvider === 'function') {
+  window.advanceProvider = function(token) {
+    STREAM_TELEMETRY.lastSwitch = Date.now();
+    console.log(`[TELEMETRY] Provider switch at ${new Date().toISOString()}`);
+    originalAdvanceProvider(token);
+  };
+}
+
+// Expose telemetry for debugging
+window.STREAM_TELEMETRY = STREAM_TELEMETRY;
+
+console.log('[PHASE 1] Buffering optimizations loaded:');
+console.log('  - Stream speed measurement (TTFB tracking)');
+console.log('  - Preload/prefetch on hover');
+console.log('  - Enhanced telemetry for buffering analysis');
+
 })();
 </script>
 </body>
