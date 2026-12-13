@@ -30,6 +30,16 @@ const CATEGORY_PATHS = ['', 'football', 'soccer', 'live', 'cricket', 'basketball
 const PPV_CATEGORY_ANCHORS = ['#26', '#34', '#37', '#39', '#42', '#47', '#63', '#66', '#14'];
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
+// --- CRICFy intel (extracted from CRICFy_v7.5.apk analysis) ------------------
+// CRICFy (com.cricfytv.sports) is a thin WebView client, not a stream host. Its
+// own control plane (cfygsjsgdj*.top, dokoplay.xyz, newembedplay.xyz, rtstv.xyz)
+// is disposable and already dead/rotated. We therefore do NOT depend on its
+// servers. Instead we wear its mobile UA so shared upstreams serve us the same
+// payload, and reuse its stable channel-resolver shape (server_lookup.php).
+const CRICFY_UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36';
+// CRICFy resolved channels via ?channel_id=<slug>; the host rotates, the pattern is stable.
+const SERVER_LOOKUP_RE = /server_lookup\.php\?channel_id=([a-z0-9_-]+)/i;
+
 // DaddyLive player routes. Path shape: /{route}/stream-{id}.php
 const DL_PLAYER_ROUTES = ['stream', 'cast', 'watch', 'plus', 'casting', 'player', 'hub'];
 const DL_EXTRA_FAMILIES = ['watchextra', 'watchstreamed', 'watchlivelive'];
@@ -1121,6 +1131,17 @@ async function notifyRender(env, data){
 
 // --- Sources -----------------------------------------------------------------
 const PRIMARY_SOURCES = [
+  // --- CRICFy-style first-class sources (scraped first, every cycle) ---
+  // These are the live-TV embed upstreams CRICFy's WebView loaded. We scrape them
+  // directly with CRICFy's mobile UA so upstreams serve us the same payload.
+  // First-class priority ensures cricket + channel provisioning is always fresh.
+  { name:'CricHD', kind:'channel', region:'int',
+    urls:['https://www.crichd.ch/cricket-live-streaming', 'https://www.crichd.ch/ipl-live-streaming'],
+    linkRe:/\/([a-z0-9-]+-live-streaming)/gi, ua:CRICFY_UA },
+  { name:'CricfreeSX', kind:'channel', region:'int',
+    urls:['https://cricfree.sx/'],
+    linkRe:/\/watch\/([a-z0-9-]+)\/(\d+)/gi, ua:CRICFY_UA },
+  // --- Existing primary sources ---
   { name:'PPV', kind:'index', sport:'football', region:'int',
     urls:['https://ppv.st/', ...PPV_CATEGORY_ANCHORS.map(a=>'https://ppv.st/' + a)],
     linkRe:/\/(?:live)\/([a-z0-9-]+)\/(\d{4}-\d{2}-\d{2})\/([a-z0-9-]+)/gi,
@@ -1218,6 +1239,9 @@ const SPORTS_STREAMING_WEBSITES = [
   { name:'Sling TV', url:'https://www.sling.com/sports', sports:['Football','Basketball'], region:'us' },
   { name:'Hulu + Live TV', url:'https://www.hulu.com/live-tv/sports', sports:['Football','Basketball'], region:'us' },
   { name:'YouTube TV', url:'https://tv.youtube.com/sports', sports:['Football','Basketball'], region:'us' },
+  // --- CRICFy-style feed: same live-TV embed upstreams CRICFy's WebView loaded ---
+  { name:'CricfreeSX', url:'https://cricfree.sx/', sports:['Cricket','Football'], region:'int', ua:CRICFY_UA },
+  { name:'CricHD', url:'https://www.crichd.ch/', sports:['Cricket'], region:'int', ua:CRICFY_UA },
 ];
 
 const isFootballSite = (site)=> site.sports.some(s=>/football|soccer/i.test(s));
@@ -1269,10 +1293,10 @@ function baseHeaders(referer, cookie, ua){
   if(referer) h['Referer'] = referer;
   return h;
 }
-async function fetchDocument(url, referer, budget, cookie = ''){
+async function fetchDocument(url, referer, budget, cookie = '', ua = ''){
   if(!budget.spend('fetch:' + url.slice(0,60))) return null;
   try{
-    const res = await fetch(url, { headers: baseHeaders(referer, cookie), redirect:'follow', signal: AbortSignal.timeout(12000) });
+    const res = await fetch(url, { headers: baseHeaders(referer, cookie, ua), redirect:'follow', signal: AbortSignal.timeout(12000) });
     if(res.status >= 400) throw new Error('HTTP ' + res.status);
     return res;
   }catch(e){
@@ -1474,9 +1498,11 @@ async function scrapePrimaries(budget, deadline, wantFootball, allowedGenres){
 
   for(const src of PRIMARY_SOURCES){
     if(budget.remaining() <= PROBE_RESERVE + SECONDARY_RESERVE || Date.now() > deadline) break;
+    // CRICFy-style sources carry their own UA; others use default.
+    const srcUA = src.ua || UA;
     for(const u of src.urls){
       if(budget.remaining() <= PROBE_RESERVE + SECONDARY_RESERVE || Date.now() > deadline) break;
-      const res = await fetchDocument(u, src.urls[0], budget);
+      const res = await fetchDocument(u, src.urls[0], budget, '', srcUA);
       if(!res) continue;
       let html = '';
       try{ html = await res.text(); }catch{ continue; }
@@ -1676,8 +1702,11 @@ async function scrapeSecondarySites(results, budget, epicEmptyMatches, deadline,
     if(results.size >= MAX_RESULTS || budget.remaining() <= PROBE_RESERVE || Date.now() > deadline) break;
     stats.contacted++;
     const size0 = results.size;
+    // Sites may carry their own User-Agent (e.g. CRICFY_UA) so shared upstreams
+    // serve the same payload they would to that client.
+    const siteUA = site.ua || UA;
 
-    const res = await fetchDocument(site.url, '', budget);
+    const res = await fetchDocument(site.url, '', budget, '', siteUA);
     if(!res){
       stats.dead++;
       MEMORY.siteDead.set(site.name, Date.now() + DEAD_COOLDOWN_MS);
@@ -1691,12 +1720,12 @@ async function scrapeSecondarySites(results, budget, epicEmptyMatches, deadline,
     const visited = new Set();
     const ctx = {
       siteName: site.name, country: site.region || '', results, visited, depth: 0, goats: new Set(),
-      genre: '', channelLabel: '',
+      genre: '', channelLabel: '', userAgent: siteUA,
       meta: { matchTitle: (match.live ? '[LIVE] ' : '') + match.title, entryTitle: '' },
       recurse:(u)=>{
         if(visited.has(u) || results.size >= MAX_RESULTS || budget.remaining() <= PROBE_RESERVE) return;
         visited.add(u);
-        fetchDocument(u, site.url, budget).then(r=>{
+        fetchDocument(u, site.url, budget, '', siteUA).then(r=>{
           if(!r) return;
           return r.text().then(t=>extractFromPage(t, u, 1, ctx));
         }).catch(()=>{});
@@ -1709,7 +1738,7 @@ async function scrapeSecondarySites(results, budget, epicEmptyMatches, deadline,
       if(budget.remaining() <= PROBE_RESERVE || Date.now() > deadline) break;
       if(visited.has(l)) continue;
       visited.add(l);
-      const r = await fetchDocument(l, site.url, budget);
+      const r = await fetchDocument(l, site.url, budget, '', siteUA);
       if(!r) continue;
       let h2 = '';
       try{ h2 = await r.text(); }catch{}
@@ -1930,4 +1959,5 @@ export {
   sniffSegmentWrap, hasTsSync, expandDlRoutes, discoverMirrors, encodeGoatBody, parseEmbedSlot,
   goatFetch, goatUnlock, DL_PLAYER_ROUTES, DL_EXTRA_FAMILIES, PPV_CATEGORY_ANCHORS,
   enqueueRenderIngest, notifyRender, kickoffFrom, staleMatch, STOP_TOKENS,
+  CRICFY_UA, SERVER_LOOKUP_RE,
 };
