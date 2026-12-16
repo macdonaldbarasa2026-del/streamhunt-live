@@ -1,0 +1,99 @@
+# Extractor Spec Template
+# Copy this file to specs/relay-xx-01.yaml and fill every field from the capture.
+# Empty fields are UNVERIFIED and block the hand-off.
+
+id: relay-xx-01
+label: "Relay XX"
+status: live  # live | quarantined | dead
+geo_required: BR  # country code or "int" for international
+egress: residential-br  # residential-XX or datacenter
+version: 1
+updated: 2026-12-16T19:40Z
+captures: captures/relay-xx-01/
+
+timing:
+  earliest_resolve: T-10min  # when to start resolving before kickoff
+  manifest_ttl_observed: 45s  # how long the manifest URL stays valid
+  playlist_refresh: 20s  # how often to refresh the playlist
+  re_resolve_on_failure: true  # re-resolve full chain on playlist failure
+
+# Hop 1: Parent page (portal)
+hop_1:
+  method: GET
+  url: "https://parent-site.example/"
+  headers:
+    User-Agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+    Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+  cookies_from: null  # or "hop_0" if there's a pre-hop
+  expect:
+    status: 200
+    body_contains: "iframe"  # or specific text that confirms this is the right page
+  extract:
+    rule: iframe_src  # js_hook | regex | iframe_src | json_path | base64 | webrtc
+    output: embed_url  # what this hop produces
+
+# Hop 2: Embed page (player)
+hop_2:
+  method: GET
+  url: "https://embed.example/player/{match_id}"
+  headers:
+    Referer: "{hop_1_url}"
+    User-Agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+  cookies_from: hop_1
+  expect:
+    status: 200
+    body_contains: "hls.js"  # or whatever confirms the player loaded
+  extract:
+    rule: js_hook  # js_hook | regex | iframe_src | json_path | base64 | webrtc
+    output: manifest_url  # what this hop produces
+
+# Hop 3: Play API (if needed)
+hop_3_play_api:
+  method: GET
+  url: "https://api.example/play/{stream_id}"
+  headers:
+    Referer: "{hop_2_url}"
+    Origin: "https://api.example"
+    X-Requested-With: "XMLHttpRequest"
+    User-Agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+  cookies_from: hop_1
+  token:  # only if the API requires a token
+    source: "json field `s`"  # where the token comes from
+    derivation: "md5(stream_id+s+ts)"  # how to generate it
+    pairs: "captures/relay-xx-01/tok-*.txt"  # where the input/output pairs are saved
+    lifetime_observed: 300s  # how long the token stays valid
+  expect:
+    status: 200
+    json_path: "$.url"  # JSON path to the manifest URL
+    non_empty: true
+  extract:
+    rule: json_path
+    output: manifest_url
+
+# Manifest details
+manifest:
+  type: hls  # hls | dash | webrtc
+  ip_bound: true  # whether the manifest is tied to the IP
+  headers_required_on_segments:
+    Referer: "{hop_2_url}"
+    User-Agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+  proxy_required: true  # whether you need to proxy the segments
+
+# Validation checks (all four must pass)
+validation:
+  - "manifest 200"
+  - "starts #EXTM3U"
+  - "first segment 200"
+  - "segment > 1KB"
+
+# Failure modes and what to do
+failure_map:
+  empty_json_200: "check clock, then token; else pre-kickoff"
+  403: "re-resolve, then rotate egress, then flag geo"
+  html_checking_browser: "cloudflare — fresh context"
+  no_manifest_rtc: "rtc branch"
+  timeout_30s: "count toward quarantine"
+
+# Changelog
+known_changes:
+  - "2026-12-16: created from capture"

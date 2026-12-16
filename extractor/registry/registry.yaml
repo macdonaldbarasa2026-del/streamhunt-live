@@ -1,0 +1,15 @@
+# Extractor Registry — Host Fingerprinting + Scoring
+# Two sites sharing a relay host are ONE relay. This is how 41 sites becomes ~8 real targets.
+
+relays: []
+
+# Template for new relays:
+# - relay_id: relay-xx-01
+#   hosts: ["api.example", "cdn.example"]
+#   parents: ["site-a.example", "site-b.example"]
+#   score: 50
+#   state: live  # live | quarantined | dead
+#   attempts_30d: 0
+#   success_30d: 0
+#   last_success_at: null
+#   failure_reasons: {}
